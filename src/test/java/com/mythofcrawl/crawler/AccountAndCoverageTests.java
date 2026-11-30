@@ -62,6 +62,7 @@ public final class AccountAndCoverageTests {
         Path tmp = Files.createTempDirectory("mythofcrawl_account_tests_");
         try {
             testFunctionScopeWithExcludedPaths();
+            testAgentScopeRulesAndStaleQueueSkip();
             testCrawlAccountInjectionTaggingAndOneShot();
             testPerAccountDedupAndSessions();
             testSplitByFunctionParameter();
@@ -98,6 +99,38 @@ public final class AccountAndCoverageTests {
         assertTrue(hostOnly.hasPathScopeRestriction(), "exclusions turn on path scope checks");
         assertTrue(!hostOnly.isUrlAllowedForCrawl("https://domainabc.com/billing/x"), "host-only + exclusion");
         assertTrue(hostOnly.isUrlAllowedForCrawl("https://domainabc.com/orders"), "other paths still allowed");
+        passed++;
+    }
+
+    /**
+     * Regression: the agent JS reads scopeRules[].hostPattern; Java used to send only "host", so every page was
+     * treated as out of scope ("Chặn crawl"). Also: pages left in the queue from a previous Host must be skipped.
+     */
+    private static void testAgentScopeRulesAndStaleQueueSkip() throws Exception {
+        CrawlConfig cfg = new CrawlConfig();
+        cfg.setAllowedHostsCsv("portal.caodangsaigon.edu.vn");
+        cfg.setSeedUrl("https://portal.caodangsaigon.edu.vn/");
+        Map<String, Object> rule = cfg.getEffectiveScopeRulesForAgent().get(0);
+        assertEquals("portal.caodangsaigon.edu.vn", rule.get("hostPattern"), "agent rule carries hostPattern");
+
+        CrawlState st = new CrawlState();
+        CrawlConfig oldScope = new CrawlConfig();
+        oldScope.setAllowedHostsCsv("caodangsaigon.edu.vn");
+        st.enqueueUrl("https://caodangsaigon.edu.vn/chuyen-muc/gioi-thieu/", oldScope);
+        st.enqueueUrl("https://portal.caodangsaigon.edu.vn/ThongBao/Chung", cfg);
+        st.setStatus(CrawlState.Status.RUNNING);
+        LocalControlServer srv = new LocalControlServer(cfg, st, () -> { }, m -> { }, true);
+        srv.start();
+        try (Socket s = new Socket("127.0.0.1", srv.getPort())) {
+            String req = "GET /__myth_crawl/next_page?url=" + java.net.URLEncoder.encode("https://portal.caodangsaigon.edu.vn/", StandardCharsets.UTF_8)
+                + " HTTP/1.1\r\nHost: x\r\nX-Myth-Token: " + srv.getSessionToken() + "\r\nConnection: close\r\n\r\n";
+            s.getOutputStream().write(req.getBytes(StandardCharsets.UTF_8));
+            String resp = new String(s.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(resp.contains("\"nextUrl\":\"https://portal.caodangsaigon.edu.vn/ThongBao/Chung\""),
+                "stale out-of-scope page skipped, in-scope page returned: " + resp);
+        } finally {
+            srv.stop();
+        }
         passed++;
     }
 

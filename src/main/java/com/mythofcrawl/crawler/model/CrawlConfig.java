@@ -46,6 +46,7 @@ public final class CrawlConfig {
         public Map<String, Object> toAgentMap() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("host", hostPattern);
+            m.put("hostPattern", hostPattern); // field name read by crawler-agent.js isAllowedUrl()
             m.put("pathPrefix", pathPrefix);
             m.put("wildcardSuffix", wildcardSuffix);
             return m;

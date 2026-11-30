@@ -622,7 +622,7 @@
         else if (hashFrag.indexOf("!/") === 0) spaHashPath = hashFrag.slice(1);
         for (var srIdx = 0; srIdx < scopeRules.length; srIdx++) {
           var rule = scopeRules[srIdx];
-          if (!rule || !hostMatchesPatternJs(h, rule.hostPattern)) continue;
+          if (!rule || !hostMatchesPatternJs(h, rule.hostPattern || rule.host)) continue;
           var reqPref = rule.pathPrefix || "/";
           var wild = !!rule.wildcardSuffix;
           if (reqPref === "/" || pathMatchesPrefixJs(rawPath, reqPref, wild)) return true;
@@ -2820,7 +2820,13 @@
           return;
         }
         reportTelemetry("IDLE", 0, 0, true);
-        updateBadge("Chặn crawl: URL ngoài phạm vi cho phép", "#b91c1c");
+        var scopeTxt = [];
+        try {
+          (state.scopeRules || []).forEach(function (r) {
+            scopeTxt.push(String((r && (r.hostPattern || r.host)) || "") + String((r && r.pathPrefix) || ""));
+          });
+        } catch (e) {}
+        updateBadge("Chặn crawl: " + location.href + " ngoài phạm vi [" + scopeTxt.join(", ") + "]", "#b91c1c");
         return;
       }
 

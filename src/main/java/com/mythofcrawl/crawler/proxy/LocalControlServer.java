@@ -620,10 +620,25 @@ public final class LocalControlServer {
             String nextUrl = null;
             int levelsBack = 0;
             if (state.getStatus() == CrawlState.Status.RUNNING) {
-                CrawlState.BacktrackResult bt = state.resolveBacktrackOrNextPage(curUrl, false, true);
-                if (!bt.exhausted && !bt.targetUrl.isEmpty()) {
-                    nextUrl = bt.targetUrl;
-                    levelsBack = bt.levelsBack;
+                // Never send the browser to a queued page that is outside the CURRENT scope (e.g. left over from a
+                // previous Host, or now under "Đường dẫn cấm vào"): skip it and take the next one.
+                int skipped = 0;
+                for (int guard = 0; guard < 20000; guard++) {
+                    CrawlState.BacktrackResult bt = state.resolveBacktrackOrNextPage(curUrl, false, true);
+                    if (bt.exhausted || bt.targetUrl.isEmpty()) {
+                        break;
+                    }
+                    if (config.isUrlAllowedForCrawl(bt.targetUrl)) {
+                        nextUrl = bt.targetUrl;
+                        levelsBack = bt.levelsBack;
+                        break;
+                    }
+                    state.markUrlVisited(bt.targetUrl);
+                    state.markUrlCompleted(bt.targetUrl);
+                    skipped++;
+                }
+                if (skipped > 0 && logger != null) {
+                    logger.accept("Bỏ qua " + skipped + " trang trong hàng chờ vì nằm ngoài phạm vi hiện tại.");
                 }
             }
             if (nextUrl == null && state.getStatus() == CrawlState.Status.RUNNING) {
