@@ -168,7 +168,7 @@ public final class PushLedgerPanel extends JPanel {
         buildTablePane();
         this.colMgr = new TableSelectionPreserver.ColumnManager(
             tblPush, "pushLedger", config, onPersistConfig,
-            new int[]{46, 42, 88, 92, 240, 66, 220, 62, 66, 68, 170, 64, 220, 130, 110, 120, 60}, 2, 7, 14);
+            new int[]{46, 42, 88, 92, 240, 66, 220, 62, 66, 68, 170, 64, 220, 130, 110, 120, 60, 420}, 2, 7, 14);
         centerCards.add(spPush, "TABLE");
         centerCards.add(emptyState, "EMPTY");
         add(centerCards, BorderLayout.CENTER);
@@ -595,7 +595,7 @@ public final class PushLedgerPanel extends JPanel {
         private final String[] COLS = {
             "Chọn", "#", "Giờ Đẩy", "Trạng thái", "Tên Nhóm (Action Path)", "Method",
             "Endpoint / Path", "Excel", "HTTP Gốc", "HTTP Đẩy", "NOTE",
-            "Mã API", "Tên API", "Kết quả", "Phiên đăng nhập mới", "Tài khoản", "Loại"
+            "Mã API", "Tên API", "Kết quả", "Phiên đăng nhập mới", "Tài khoản", "Loại", "Tên theo thao tác"
         };
         private List<ExtenderPushEntry> rows = new ArrayList<>();
         private int totalSourceCount = 0;
@@ -624,7 +624,7 @@ public final class PushLedgerPanel extends JPanel {
                     boolean hit = criteria.matches(
                         en.method, st, "", 0, !en.notesSummary.isEmpty(), !en.excelStt.isEmpty(), false,
                         en.groupPath, en.endpoint, en.method, en.getStatus().label, en.notesSummary, en.getErrorText(),
-                        en.apiCode, en.operationId, en.apiNameVi, en.verdict(), en.identityLabel, en.fileKind);
+                        en.apiCode, en.operationId, en.apiNameVi, en.verdict(), en.identityLabel, en.fileKind, en.actionName);
                     if (!hit) {
                         continue;
                     }
@@ -693,6 +693,7 @@ public final class PushLedgerPanel extends JPanel {
                 case 14: return e.getRefreshedHeaders().isEmpty() ? "-" : e.getRefreshedHeaders();
                 case 15: return e.identityLabel.isEmpty() ? "-" : e.identityLabel;
                 case 16: return e.fileKind.isEmpty() ? "API" : e.fileKind;
+                case 17: return e.actionName;
                 default: return "";
             }
         }

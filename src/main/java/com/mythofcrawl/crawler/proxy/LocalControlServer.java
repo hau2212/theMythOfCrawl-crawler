@@ -369,6 +369,27 @@ public final class LocalControlServer {
         return out.toByteArray();
     }
 
+    private static String originOf(String url) {
+        try {
+            java.net.URI u = java.net.URI.create(url.trim());
+            if (u.getScheme() == null || u.getHost() == null) {
+                return "";
+            }
+            return u.getScheme() + "://" + u.getHost() + (u.getPort() > 0 ? ":" + u.getPort() : "");
+        } catch (Exception ex) {
+            return "";
+        }
+    }
+
+    private static String hostOf(String url) {
+        try {
+            String h = java.net.URI.create(url).getHost();
+            return h != null ? h : "";
+        } catch (Exception ex) {
+            return "";
+        }
+    }
+
     private boolean isTokenAuthorized(Map<String, String> headers) {
         if (!requireToken) {
             return true;
@@ -474,6 +495,7 @@ public final class LocalControlServer {
             resp.put("autoFillForms", config.isAutoFillForms());
             resp.put("deepCrawlMode", config.isDeepCrawlMode());
             resp.put("cascadeSettleMs", config.getCascadeSettleMs());
+            resp.put("probeJsGet", config.isProbeJsGetEndpoints());
             resp.put("bypassServiceWorker", config.isBypassServiceWorker());
             resp.put("dangerGuardEnabled", config.isDangerGuardEnabled());
             resp.put("dangerKeywords", config.getDangerKeywordsList());
@@ -623,22 +645,36 @@ public final class LocalControlServer {
                 // Never send the browser to a queued page that is outside the CURRENT scope (e.g. left over from a
                 // previous Host, or now under "Đường dẫn cấm vào"): skip it and take the next one.
                 int skipped = 0;
+                int sampled = 0;
+                int limit = config.getSamplesPerPageTemplate();
+                state.admitPageTemplate(curUrl, limit, config.getSplitParams());
                 for (int guard = 0; guard < 20000; guard++) {
                     CrawlState.BacktrackResult bt = state.resolveBacktrackOrNextPage(curUrl, false, true);
                     if (bt.exhausted || bt.targetUrl.isEmpty()) {
                         break;
                     }
-                    if (config.isUrlAllowedForCrawl(bt.targetUrl)) {
+                    boolean inScope = config.isUrlAllowedForCrawl(bt.targetUrl);
+                    // backtracking to a page already being explored is always allowed; only NEW pages are sampled
+                    boolean admitted = inScope && (!bt.fromQueue
+                        || state.admitPageTemplate(bt.targetUrl, limit, config.getSplitParams()));
+                    if (admitted) {
                         nextUrl = bt.targetUrl;
                         levelsBack = bt.levelsBack;
                         break;
                     }
                     state.markUrlVisited(bt.targetUrl);
                     state.markUrlCompleted(bt.targetUrl);
-                    skipped++;
+                    if (inScope) {
+                        sampled++;
+                    } else {
+                        skipped++;
+                    }
                 }
                 if (skipped > 0 && logger != null) {
                     logger.accept("Bỏ qua " + skipped + " trang trong hàng chờ vì nằm ngoài phạm vi hiện tại.");
+                }
+                if (sampled > 0 && logger != null) {
+                    logger.accept("Bỏ qua " + sampled + " trang cùng kiểu (đã đủ " + limit + " trang mẫu mỗi kiểu).");
                 }
             }
             if (nextUrl == null && state.getStatus() == CrawlState.Status.RUNNING) {
@@ -656,6 +692,46 @@ public final class LocalControlServer {
             resp.put("done", nextUrl == null);
             resp.put("status", state.getStatus().name());
             resp.put("queueRemaining", state.getPendingQueueSize());
+            writeJson(out, resp);
+            return;
+        }
+
+        if ("/__myth_crawl/probe_list".equals(path)) {
+            // "Gọi thử API GET có trong code": never-triggered GET endpoints from JS, filtered for safety
+            List<String> urls = new java.util.ArrayList<>();
+            if (config.isProbeJsGetEndpoints() && config.isAllowAutoRequests()
+                && state.getStatus() == CrawlState.Status.RUNNING) {
+                String pageUrl = extractQueryParam(query, "url");
+                String origin = originOf(pageUrl);
+                if (!origin.isEmpty()) {
+                    for (com.mythofcrawl.crawler.core.naming.ApiCatalog.Hint h
+                        : state.getActionGroups().getCatalog().takeProbeCandidates(config.getProbeMaxPerPage() * 4)) {
+                        if (urls.size() >= config.getProbeMaxPerPage()) {
+                            break;
+                        }
+                        String tpl = h.template;
+                        if (tpl.contains("{") && liveIdPool != null) {
+                            String concrete = liveIdPool.concretizeRouteTemplate(tpl, false);
+                            tpl = concrete != null ? concrete : tpl;
+                        }
+                        String reason = com.mythofcrawl.crawler.core.guardrail.SafeProbePolicy.reasonUnsafe(tpl);
+                        String abs = origin + tpl;
+                        if (!reason.isEmpty()) {
+                            if (logger != null) {
+                                logger.accept("Không gọi thử " + h.template + " (từ nguy hiểm/thiếu giá trị: " + reason + ")");
+                            }
+                            continue;
+                        }
+                        if (!config.isUrlAllowedForCrawl(abs) && !config.isHostAllowed(hostOf(abs))) {
+                            continue;
+                        }
+                        urls.add(abs);
+                    }
+                }
+            }
+            Map<String, Object> resp = new LinkedHashMap<>();
+            resp.put("ok", true);
+            resp.put("urls", urls);
             writeJson(out, resp);
             return;
         }

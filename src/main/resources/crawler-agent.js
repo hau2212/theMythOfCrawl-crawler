@@ -7,6 +7,23 @@
 
   var CONTROL = "/__myth_crawl";
   var clickableNodes = new WeakSet();
+  // Inputs with key/input listeners (typeahead, live search, autocomplete): typing there fires suggestion APIs
+  var typingNodes = new WeakSet();
+  var typedOnce = new WeakSet();
+
+  function isTypeaheadInput(el) {
+    try {
+      if (!el || el.tagName !== "INPUT" || el.readOnly || el.disabled) return false;
+      var tp = (el.getAttribute("type") || "text").toLowerCase();
+      if (tp !== "text" && tp !== "search" && tp !== "email" && tp !== "tel" && tp !== "url" && tp !== "") return false;
+      var ac = (el.getAttribute("aria-autocomplete") || "").toLowerCase();
+      var role = (el.getAttribute("role") || "").toLowerCase();
+      return ac === "list" || ac === "both" || ac === "inline" || el.hasAttribute("list")
+        || role === "combobox" || typingNodes.has(el);
+    } catch (e) {
+      return false;
+    }
+  }
   var hookedWindows = new WeakSet();
   var shadowRootsMap = new WeakMap();
   var patchedShadowProtos = new WeakSet();
@@ -164,6 +181,11 @@
       if (win.EventTarget && win.EventTarget.prototype && win.EventTarget.prototype.addEventListener) {
         var origAdd = win.EventTarget.prototype.addEventListener;
         win.EventTarget.prototype.addEventListener = function (type, listener, options) {
+          var lowType = type ? String(type).toLowerCase() : "";
+          if ((lowType === "input" || lowType === "keyup" || lowType === "keydown" || lowType === "keypress")
+            && this && this.tagName === "INPUT") {
+            try { typingNodes.add(this); } catch (e) {}
+          }
           if (type && INTERACTIVE_TYPES[String(type).toLowerCase()]) {
             try {
               if (this && this.nodeType === 1 && this.tagName !== "BODY" && this.tagName !== "HTML"
@@ -1029,6 +1051,7 @@
         return true;
       }
       if (el.readOnly && isDatepickerInput(el)) return true;
+      if (isTypeaheadInput(el) && !typedOnce.has(el)) return true;
     }
     var role = (el.getAttribute("role") || "").toLowerCase();
     if (role === "button" || role === "link" || role === "menuitem" || role === "menuitemcheckbox"
@@ -1599,6 +1622,7 @@
     else if (role === "tab") kind = "tab";
     else if (role === "menuitem" || role === "menuitemcheckbox" || role === "menuitemradio") kind = "menu";
     else if (role === "switch" || (tag === "input" && (type === "checkbox" || type === "radio"))) kind = "toggle";
+    else if (tag === "input" && type !== "search" && isTypeaheadInput(el)) kind = "input";
     else if (tag === "input" && (type === "search" || type === "text")) kind = "search";
     else if (role === "combobox" || (el.getAttribute("aria-haspopup") || "").toLowerCase() === "listbox") kind = "select";
 
@@ -2485,12 +2509,20 @@
   function getGlobalChromeSignature(el, info) {
     try {
       if (!el) return "";
-      if (closestAcrossShadow(el, "[role='dialog'], [aria-modal='true'], .modal, .drawer, main")) return "";
-      var chromeEl = closestAcrossShadow(el, "header, footer, nav, [role='banner'], [role='contentinfo'], [role='navigation']");
-      if (!chromeEl) return "";
-      var scope = chromeEl.tagName === "FOOTER" || chromeEl.getAttribute("role") === "contentinfo"
-        ? "footer"
-        : (chromeEl.tagName === "HEADER" || chromeEl.getAttribute("role") === "banner" ? "header" : "nav");
+      if (closestAcrossShadow(el, "[role='dialog'], [aria-modal='true'], .modal, .drawer")) return "";
+      // Same header/footer detection as the region names ("đầu trang" / "chân trang"), including class-based
+      // layouts (div.footer, .site-header, .navbar...), so a footer "Subscribe" is clicked once per site, not per page.
+      var scope = "";
+      if (findEnclosingLandmark(el, "header")) {
+        scope = "header";
+      } else if (findEnclosingLandmark(el, "footer")) {
+        scope = "footer";
+      } else if (!closestAcrossShadow(el, "main") && closestAcrossShadow(el, "nav, [role='navigation']")) {
+        scope = "nav";
+      } else if (findEnclosingLandmark(el, "sidebar") && !closestAcrossShadow(el, "main")) {
+        scope = "sidebar";
+      }
+      if (!scope) return "";
       var hrefPath = "";
       var a = el.tagName === "A" ? el : closestAcrossShadow(el, "a[href]");
       if (a) {
@@ -2658,6 +2690,26 @@
       }
       setNativeSelectValue(targetEl, nextIdx);
       return;
+    }
+
+    // Typeahead / autocomplete: type like a person and let the suggestion API fire; never submit the form
+    if (targetEl.tagName === "INPUT" && (targetEl.type || "").toLowerCase() !== "search"
+      && targetEl.getAttribute("role") !== "searchbox" && isTypeaheadInput(targetEl)) {
+      try {
+        typedOnce.add(targetEl);
+        targetEl.focus();
+        var typed = (currentConfig && currentConfig.formFill && currentConfig.formFill.search) ? currentConfig.formFill.search : "TEXT";
+        var acc = "";
+        for (var ci = 0; ci < Math.min(typed.length, 4); ci++) {
+          acc += typed.charAt(ci);
+          var kd = { key: typed.charAt(ci), bubbles: true, cancelable: true };
+          targetEl.dispatchEvent(new view.KeyboardEvent("keydown", kd));
+          setNativeInputValue(targetEl, acc, true);
+          targetEl.dispatchEvent(new view.KeyboardEvent("keyup", kd));
+          await sleep(120);
+        }
+        return;
+      } catch (e) {}
     }
 
     if (targetEl.tagName === "INPUT" && ((targetEl.type || "").toLowerCase() === "search" || targetEl.getAttribute("role") === "searchbox")) {
@@ -3322,6 +3374,33 @@
             break;
           }
         }
+      }
+
+      // "Gọi thử API GET có trong code" (opt-in): call a few never-triggered, safety-filtered GET endpoints found
+      // in this site's JS, from the page itself (same session/cookies), each under its own UI group.
+      if (currentConfig && currentConfig.probeJsGet) {
+        try {
+          var probeList = await apiCall(CONTROL + "/probe_list?url=" + encodeURIComponent(location.href));
+          var probeUrls = (probeList && Array.isArray(probeList.urls)) ? probeList.urls : [];
+          for (var pIdx = 0; pIdx < probeUrls.length; pIdx++) {
+            var pUrl = probeUrls[pIdx];
+            var pPath = pUrl;
+            try { var pObj = new URL(pUrl); pPath = pObj.pathname + pObj.search; } catch (e) {}
+            var pRoot = (currentConfig.routeRootLabel || "/");
+            await apiCall(CONTROL + "/context", "POST", {
+              actionPath: pRoot + " > [Gọi thử API từ code] > GET " + sanitizeLabel(pPath, 160),
+              kind: "probe",
+              uiAction: "navigate",
+              label: "GET " + pPath,
+              pageUrl: location.href
+            }).catch(function () {});
+            updateBadge("Gọi thử API từ code: GET " + pPath, "#0f766e");
+            try {
+              await fetch(pUrl, { method: "GET", credentials: "same-origin", headers: { "Accept": "application/json, text/plain, */*" } });
+            } catch (e) {}
+            await waitForNetworkSettle(150, 1500, 150);
+          }
+        } catch (e) {}
       }
 
       var nextResp = await apiCall(CONTROL + "/next_page?url=" + encodeURIComponent(location.href));

@@ -21,6 +21,16 @@ Burp Suite Montoya API extension (**Java `--release 17`**, **zero external runti
 | **Chưa bấm tới** | API có trong code web (JS) nhưng chưa từng được gọi khi crawl |
 | **Thử quyền chéo** | Gửi lại API của tài khoản A bằng tài khoản B để dò lỗi phân quyền |
 
+### Crawl thông minh hơn (bổ sung sau V_1.3_beta)
+| Tính năng | Làm gì | Mặc định |
+|---|---|---|
+| **Tên theo thao tác** | Mỗi API có 1 dòng copy được làm tên: `Mở trang https://.../catalog/product?productId=3 > Ở ô chọn "storeId" chọn "Milan" (ở khu vực "Fruit Overlays") > Bấm nút "Check stock" (ở khu vực "Fruit Overlays")`. Có trong Excel, bảng API, tab Đẩy Logger++ và comment Logger++ | Bật |
+| **Các bước tái hiện** | Chỉ ghi những bước người cần làm trên màn hình (mở trang, mở hộp thoại nếu cần, nhập ô, bấm nút ở khu vực nào), không chép lịch sử bấm của crawler | Bật |
+| **Số trang mẫu cho mỗi kiểu trang** | Trang cùng kiểu (sản phẩm `?productId=`, bài tin `/tin-tuc/<slug>.html`...) chỉ vào N trang mẫu; tham số chọn chức năng (`action`, `tab`, `mod`, `view`...) vẫn tính là trang khác | 3 (0 = vào hết) |
+| **Nút đầu/chân trang dùng chung** | Nút ở header/footer (kể cả `div.footer`, `.site-header`) chỉ bấm 1 lần cho cả site | Bật |
+| **Ô gõ có gợi ý** | Ô có `aria-autocomplete`, `list=` hoặc bắt sự kiện gõ phím: crawler gõ từng ký tự để bắt API gợi ý, không submit form | Bật |
+| **Gọi thử API GET có trong code** | Gọi bằng GET (ngay trong trình duyệt, cùng phiên) các endpoint có trong JS mà chưa bấm tới. Bỏ qua path chứa từ nguy hiểm tiếng Anh/Việt không dấu (xoa, luu, huy, dangky, diemdanh, delete, save, logout, password...) hoặc còn `{tham số}` chưa có giá trị | **Tắt** (bật trong Cài đặt) |
+
 ### 1. Chỉ crawl đúng function được giao
 - Ô **Target Host(s)**: `domainABC.com/pathA` (nhiều function: `domainABC.com/pathA, domainABC.com/pathC`). Chỉ trang thuộc `/pathA` được vào; `/pathB`, `/`, `/pathAB` bị chặn; API do trang `/pathA` gọi vẫn được ghi kể cả khi nằm ở `/api/...`.
 - Ô **Đường dẫn cấm vào** (Cài đặt → Target Scope): `/pathA/admin, /pathA/logout*` — áp cho cả Burp lẫn agent JS (kể cả route `#/...` của SPA).

@@ -324,6 +324,41 @@ public final class CrawlState {
     /** Results of "Thử quyền chéo" runs (kept for the Excel export). */
     private final java.util.List<CrossRoleResult> crossRoleResults = new java.util.concurrent.CopyOnWriteArrayList<>();
 
+    // "Số trang mẫu cho mỗi kiểu trang": visits counted per page template
+    private final java.util.Map<String, Integer> templateVisits = new java.util.HashMap<>();
+    private final java.util.Set<String> templateCountedUrls = new java.util.HashSet<>();
+
+    /**
+     * Counts this page against its template and tells whether it may be visited: true while the template has
+     * fewer than {@code limit} sampled pages (limit <= 0 = no limit). A URL already counted is always allowed.
+     */
+    public boolean admitPageTemplate(String url, int limit, java.util.Collection<String> functionParams) {
+        if (url == null || url.isBlank() || limit <= 0) {
+            return true;
+        }
+        String norm = normalizeCrawlUrl(url);
+        String key = com.mythofcrawl.crawler.core.crawl.PageTemplate.key(url, functionParams);
+        synchronized (templateVisits) {
+            if (templateCountedUrls.contains(norm)) {
+                return true;
+            }
+            int n = templateVisits.getOrDefault(key, 0);
+            if (n >= limit) {
+                return false;
+            }
+            templateVisits.put(key, n + 1);
+            templateCountedUrls.add(norm);
+            return true;
+        }
+    }
+
+    public void clearPageTemplateCounts() {
+        synchronized (templateVisits) {
+            templateVisits.clear();
+            templateCountedUrls.clear();
+        }
+    }
+
     public com.mythofcrawl.crawler.core.guardrail.MockResponseStore getMockResponses() {
         return mockResponses;
     }
@@ -732,6 +767,7 @@ public final class CrawlState {
         inFlightTargetRequests.set(0);
         totalDomActionsClicked.set(0);
         actionGroups.clear();
+        clearPageTemplateCounts();
 
         synchronized (frontierLock) {
             urlQueueHigh.clear();

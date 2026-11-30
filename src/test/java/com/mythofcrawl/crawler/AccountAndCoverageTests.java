@@ -64,6 +64,7 @@ public final class AccountAndCoverageTests {
             testFunctionScopeWithExcludedPaths();
             testAgentScopeRulesAndStaleQueueSkip();
             testReadableReproStepsAndCleanReset();
+            testPageTemplateSamplingAndSafeProbe();
             testCrawlAccountInjectionTaggingAndOneShot();
             testPerAccountDedupAndSessions();
             testSplitByFunctionParameter();
@@ -187,6 +188,48 @@ public final class AccountAndCoverageTests {
         assertTrue(st.getActionGroups().getCatalog().hintCount() > 0, "hints exist before reset");
         st.getActionGroups().clear();
         assertEquals(0, st.getActionGroups().getCatalog().hintCount(), "reset clears hints");
+        passed++;
+    }
+
+    private static void testPageTemplateSamplingAndSafeProbe() {
+        String k1 = com.mythofcrawl.crawler.core.crawl.PageTemplate.key("https://shop.test/catalog/product?productId=1");
+        String k2 = com.mythofcrawl.crawler.core.crawl.PageTemplate.key("https://shop.test/catalog/product?productId=99");
+        assertEquals(k1, k2, "same product template");
+        assertEquals(com.mythofcrawl.crawler.core.crawl.PageTemplate.key("https://s.vn/tin-tuc/top-10-truong-cao-dang-tot-nhat-hcm.html"),
+            com.mythofcrawl.crawler.core.crawl.PageTemplate.key("https://s.vn/tin-tuc/khai-giang-khoa-moi-thang-9.html"),
+            "news slugs share a template");
+        assertTrue(!com.mythofcrawl.crawler.core.crawl.PageTemplate.key("https://s.vn/gioi-thieu").equals(
+            com.mythofcrawl.crawler.core.crawl.PageTemplate.key("https://s.vn/tuyen-sinh")), "real sections stay distinct");
+        assertTrue(!com.mythofcrawl.crawler.core.crawl.PageTemplate.key("https://s.vn/index.php?mod=users&id=1").equals(
+            com.mythofcrawl.crawler.core.crawl.PageTemplate.key("https://s.vn/index.php?mod=reports&id=1")),
+            "function-selecting params keep their value");
+
+        CrawlState st = new CrawlState();
+        int admitted = 0;
+        for (int i = 1; i <= 6; i++) {
+            if (st.admitPageTemplate("https://shop.test/catalog/product?productId=" + i, 3, List.of())) {
+                admitted++;
+            }
+        }
+        assertEquals(3, admitted, "3 samples per template");
+        assertTrue(st.admitPageTemplate("https://shop.test/catalog/product?productId=2", 3, List.of()), "already counted stays allowed");
+        assertTrue(st.admitPageTemplate("https://shop.test/catalog/product?productId=7", 0, List.of()), "0 = no limit");
+
+        for (String bad : new String[]{"/Staff/XoaTin", "/Staff/LuuNhomTin", "/Home/HuyDangKyCTXH", "/Home/DangKyCTXH",
+            "/Staff/DiemDanhCTXH", "/Home/DeleteBehaviorDetail", "/Home/ChangPasswordStudent", "/api/logout",
+            "/Staff/SaveNhanVien", "/api/users/{id}", "/Home/UploadFiles", "/api/orders/cancelOrder"}) {
+            assertTrue(!com.mythofcrawl.crawler.core.guardrail.SafeProbePolicy.isSafeToProbe(bad), "refused: " + bad);
+        }
+        for (String ok : new String[]{"/Home/ShowMark", "/Staff/GetCourse", "/Public/GetBuilding", "/api/stats",
+            "/Professor/ShowSChedules", "/API/Student/StudyPgrograms"}) {
+            assertTrue(com.mythofcrawl.crawler.core.guardrail.SafeProbePolicy.isSafeToProbe(ok),
+                "allowed read: " + ok + " reason=" + com.mythofcrawl.crawler.core.guardrail.SafeProbePolicy.reasonUnsafe(ok));
+        }
+        ApiCatalog cat = new ApiCatalog();
+        cat.addHint("GET", "/api/stats", "js");
+        cat.addHint("POST", "/api/save", "js");
+        assertEquals(1, cat.takeProbeCandidates(10).size(), "only GET/unknown hints are probe candidates");
+        assertEquals(0, cat.takeProbeCandidates(10).size(), "each hint probed once");
         passed++;
     }
 

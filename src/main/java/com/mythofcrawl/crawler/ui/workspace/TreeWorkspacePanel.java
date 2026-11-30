@@ -597,6 +597,7 @@ public final class TreeWorkspacePanel extends JPanel {
             tblApis.getColumnModel().getColumn(6).setPreferredWidth(56);
             tblApis.getColumnModel().getColumn(7).setPreferredWidth(200);
             tblApis.getColumnModel().getColumn(8).setPreferredWidth(90);
+            tblApis.getColumnModel().getColumn(9).setPreferredWidth(420);
         }
 
         tblApis.getSelectionModel().addListSelectionListener(e -> {
@@ -1616,7 +1617,7 @@ public final class TreeWorkspacePanel extends JPanel {
 
     private static final class ApiRowsTableModel extends AbstractTableModel {
         private static final String[] COLS = {"Method", "Endpoint / Path", "Status", "Nhánh hành động", "Trạng thái", "Params",
-            "Mã API", "Tên API", "Tài khoản"};
+            "Mã API", "Tên API", "Tài khoản", "Tên theo thao tác"};
         private List<DisplayRow> rows = new ArrayList<>();
 
         void setRows(List<DisplayRow> rows) {
@@ -1647,6 +1648,7 @@ public final class TreeWorkspacePanel extends JPanel {
                     : (r.call.getOperationId() + " - " + r.call.getApiNameVi()
                     + (r.call.getCausedByLabel().isEmpty() ? "" : "  (chạy theo sau " + r.call.getCausedByLabel() + ")"))) : "";
                 case 8: return r.call != null ? r.call.capture.getIdentityLabel() : "";
+                case 9: return r.call != null && !r.call.capture.isStaticFile() ? r.call.getActionName() : "";
                 default: return "";
             }
         }

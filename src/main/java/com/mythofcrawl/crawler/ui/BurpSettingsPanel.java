@@ -108,6 +108,8 @@ public final class BurpSettingsPanel extends JPanel {
     private final JCheckBox cbDeepCrawl = new JCheckBox("Crawl sâu toàn công nghệ (Shadow DOM, Same-origin Iframe, Lazy Scroll, Select Filter, Bảng Editable)");
     private final JSpinner spActionWait = new JSpinner(new SpinnerNumberModel(550, 150, 10000, 50));
     private final JSpinner spCascadeSettle = new JSpinner(new SpinnerNumberModel(8000, 0, 30000, 500));
+    private final JSpinner spTemplateSamples = new JSpinner(new SpinnerNumberModel(3, 0, 1000, 1));
+    private final JCheckBox cbProbeJsGet = new JCheckBox("Gọi thử API GET có trong code JS mà chưa bấm tới (bỏ qua path có từ nguy hiểm: xoa, luu, huy, delete, logout...)");
     private final JCheckBox cbSmartEcho = new JCheckBox("Trả lời giả để web chạy tiếp khi API bị giữ lại (gửi lại dữ liệu đã nhập + ID thật)");
     private final JCheckBox cbAutoMock = new JCheckBox("Ưu tiên dùng phản hồi thật đã gặp của cùng API làm câu trả lời giả");
     private final JCheckBox cbRefreshAuth = new JCheckBox("Khi đẩy Logger++: dùng phiên đăng nhập mới nhất (Cookie/Authorization/CSRF) của đúng tài khoản");
@@ -438,6 +440,7 @@ public final class BurpSettingsPanel extends JPanel {
         cbStripCache.setOpaque(false);
         cbCaptureFiles.setOpaque(false);
         cbSkipVendor.setOpaque(false);
+        cbProbeJsGet.setOpaque(false);
 
         int r = 0;
         gc.gridx = 0; gc.gridy = r++; gc.gridwidth = 2; gc.weightx = 1.0;
@@ -455,12 +458,15 @@ public final class BurpSettingsPanel extends JPanel {
         gc.gridy = r++; agentCard.add(cbStripCache, gc);
         gc.gridy = r++; agentCard.add(cbCaptureFiles, gc);
         gc.gridy = r++; agentCard.add(cbSkipVendor, gc);
+        gc.gridy = r++; agentCard.add(cbProbeJsGet, gc);
 
         gc.gridwidth = 1;
         gc.gridx = 0; gc.gridy = r; gc.weightx = 0; agentCard.add(new JLabel("Wait after each click (ms):"), gc);
         gc.gridx = 1; gc.weightx = 1.0; agentCard.add(spActionWait, gc); r++;
         gc.gridx = 0; gc.gridy = r; gc.weightx = 0; agentCard.add(new JLabel("Chờ các API chạy theo sau thao tác thêm/sửa/xóa (ms, 0 = tắt):"), gc);
         gc.gridx = 1; gc.weightx = 1.0; agentCard.add(spCascadeSettle, gc); r++;
+        gc.gridx = 0; gc.gridy = r; gc.weightx = 0; agentCard.add(new JLabel("Số trang mẫu cho mỗi kiểu trang (0 = vào hết):"), gc);
+        gc.gridx = 1; gc.weightx = 1.0; agentCard.add(spTemplateSamples, gc); r++;
         gc.gridx = 0; gc.gridy = r; gc.weightx = 0; agentCard.add(new JLabel("Max actions per page:"), gc);
         gc.gridx = 1; gc.weightx = 1.0; agentCard.add(spMaxActions, gc); r++;
         gc.gridx = 0; gc.gridy = r; gc.weightx = 0; agentCard.add(new JLabel("Max pages per session:"), gc);
@@ -630,6 +636,8 @@ public final class BurpSettingsPanel extends JPanel {
         cbDeepCrawl.setSelected(config.isDeepCrawlMode());
         spActionWait.setValue(config.getActionWaitMs());
         spCascadeSettle.setValue(config.getCascadeSettleMs());
+        spTemplateSamples.setValue(config.getSamplesPerPageTemplate());
+        cbProbeJsGet.setSelected(config.isProbeJsGetEndpoints());
         cbSmartEcho.setSelected(config.isSmartVirtualEcho());
         cbRefreshAuth.setSelected(config.isRefreshAuthOnPush());
         cbAutoMock.setSelected(config.isAutoMockFromRealResponse());
@@ -683,6 +691,8 @@ public final class BurpSettingsPanel extends JPanel {
         config.setDeepCrawlMode(cbDeepCrawl.isSelected());
         config.setActionWaitMs(((Number) spActionWait.getValue()).intValue());
         config.setCascadeSettleMs(((Number) spCascadeSettle.getValue()).intValue());
+        config.setSamplesPerPageTemplate(((Number) spTemplateSamples.getValue()).intValue());
+        config.setProbeJsGetEndpoints(cbProbeJsGet.isSelected());
         config.setSmartVirtualEcho(cbSmartEcho.isSelected());
         config.setRefreshAuthOnPush(cbRefreshAuth.isSelected());
         config.setAutoMockFromRealResponse(cbAutoMock.isSelected());

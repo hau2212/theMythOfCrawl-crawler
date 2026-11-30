@@ -212,6 +212,18 @@ public final class ApiCall {
         return orderInGroup > 0 ? orderInGroup : index;
     }
 
+    private volatile String actionNameCache;
+
+    /** One-line "Mở trang ... > Nhập ... > Bấm nút ..." name of the UI action that produced this call. */
+    public String getActionName() {
+        String v = actionNameCache;
+        if (v == null) {
+            v = UiSteps.oneLine(this);
+            actionNameCache = v;
+        }
+        return v;
+    }
+
     /** "A0007 createOrder - Tạo mới orders" (falls back to method + path). */
     public String inventoryLabel() {
         if (apiCode.isEmpty()) {

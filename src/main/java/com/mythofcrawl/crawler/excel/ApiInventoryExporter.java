@@ -305,7 +305,8 @@ public final class ApiInventoryExporter {
     private static void writeInventorySheet(XlsxWriter wb, List<Agg> rows, List<String> accounts) {
         XlsxWriter.Sheet s = wb.addSheet("Danh sách API");
         s.column("STT", 6).column("Method", 9).column("Endpoint", 48)
-            .column("Mã API", 8).column("operationId", 26).column("Tên API (VN)", 34).column("Loại", 16)
+            .column("Mã API", 8).column("operationId", 26).column("Tên API (VN)", 34)
+            .column("Tên theo thao tác (copy làm tên)", 70).column("Loại", 16)
             .column("Host", 22).column("URL mẫu", 50).column("Tham số", 34).column("Content-Type", 22)
             .column("HTTP status đã thấy", 16).column("Số lần gọi", 9).column("Thật / Giữ", 14)
             .column("Vị trí trên giao diện", 60).column("Các bước tái hiện (làm theo trên web)", 70)
@@ -368,6 +369,7 @@ public final class ApiInventoryExporter {
             row.add(XlsxWriter.cell(e.code, rowStyle));
             row.add(e.operationId);
             row.add(XlsxWriter.cell(e.nameVi, rowStyle));
+            row.add(bestExample(a.calls).getActionName());
             row.add(e.category.labelVi);
             row.add(e.host);
             row.add(first.capture.fullUrl);
@@ -404,7 +406,7 @@ public final class ApiInventoryExporter {
             .column("Thứ tự", 7).column("Mã API", 8).column("Tên API", 40).column("Method", 9)
             .column("Path thực tế", 50).column("HTTP", 12).column("Chạy theo sau thao tác", 24).column("Hits", 6)
             .column("NOTE", 44).column("Các bước tái hiện (làm theo trên web)", 70).column("Tài khoản", 20)
-            .column("Vị trí trên giao diện", 50);
+            .column("Vị trí trên giao diện", 50).column("Tên theo thao tác (copy làm tên)", 70);
         s.wrapByDefault();
         for (ActionGroup g : groups) {
             List<ApiCall> calls = new ArrayList<>(g.getCalls());
@@ -430,6 +432,7 @@ public final class ApiInventoryExporter {
                 row.add(firstRow ? com.mythofcrawl.crawler.model.UiSteps.reproduce(c) : "");
                 row.add(accountOf(c));
                 row.add(firstRow ? com.mythofcrawl.crawler.model.UiSteps.humanLocation(g.actionPath) : "");
+                row.add(c.getActionName());
                 s.row(row);
                 firstRow = false;
             }

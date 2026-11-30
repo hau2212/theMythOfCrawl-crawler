@@ -46,6 +46,8 @@ public final class ExtenderPushEntry {
     public final String identityLabel;
     /** "HTML" / "JS" / "CSS" / "MAP" for page & code files, "" for APIs. */
     public final String fileKind;
+    /** One-line UI action name ("Mở trang ... > Bấm nút ..."). */
+    public final String actionName;
 
     private boolean selected = true;
     private volatile Status status = Status.QUEUED;
@@ -78,6 +80,7 @@ public final class ExtenderPushEntry {
         this.stateChanging = call.isStateChanging();
         this.identityLabel = call.capture.getIdentityLabel();
         this.fileKind = call.capture.getResourceKind();
+        this.actionName = call.capture.isStaticFile() ? "" : call.getActionName();
     }
 
     public String getRefreshedHeaders() {
@@ -173,6 +176,9 @@ public final class ExtenderPushEntry {
         sb.append("[theMythOfCrawl] ").append(groupPath);
         if (!apiCode.isEmpty()) {
             sb.append(" | ").append(apiCode).append(' ').append(operationId).append(" | ").append(apiNameVi);
+        }
+        if (!actionName.isEmpty()) {
+            sb.append(" | Thao tác: ").append(actionName);
         }
         if (!identityLabel.isEmpty()) {
             sb.append(" | Tài khoản: ").append(identityLabel);

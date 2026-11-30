@@ -99,6 +99,12 @@ public final class UiSteps {
 
     /** "Trang /catalog/product › khu vực "Fruit Overlays" › nút "Check stock"" */
     public static String humanLocation(String actionPath) {
+        if (actionPath != null && actionPath.contains("[Gọi thử API từ code]")) {
+            return "Không có nút trên giao diện: API tìm thấy trong code JS, crawler gọi thử bằng GET";
+        }
+        if (actionPath != null && actionPath.contains("[File tĩnh]")) {
+            return "File tĩnh (JS/CSS) do trang tải về";
+        }
         List<Seg> segs = parse(actionPath);
         StringBuilder route = new StringBuilder();
         List<String> parts = new ArrayList<>();
@@ -133,8 +139,29 @@ public final class UiSteps {
      * Minimal, readable reproduction steps for one API call.
      */
     public static String reproduce(ApiCall call) {
+        List<String> steps = stepList(call, true);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < steps.size(); i++) {
+            if (i > 0) {
+                sb.append('\n');
+            }
+            sb.append(i + 1).append(". ").append(steps.get(i));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * One-line action name, copyable as the API's name in Logger++/Elastic/reports, e.g.
+     * {@code Mở trang https://shop/catalog/product?productId=3 > Ở ô chọn "storeId" chọn "Milan" (ở khu vực
+     * "Fruit Overlays") > Bấm nút "Check stock" (ở khu vực "Fruit Overlays")}.
+     */
+    public static String oneLine(ApiCall call) {
+        return String.join(" > ", stepList(call, false));
+    }
+
+    private static List<String> stepList(ApiCall call, boolean withResult) {
         if (call == null) {
-            return "";
+            return new ArrayList<>();
         }
         List<ActionStep> trail = call.getActionTrail();
         ActionStep target = null;
@@ -146,6 +173,15 @@ public final class UiSteps {
                 targetIdx = i;
                 break;
             }
+        }
+        if (call.groupPath.contains("[Gọi thử API từ code]") && call.capture != null) {
+            List<String> probe = new ArrayList<>();
+            probe.add("Không có nút bấm tương ứng trên giao diện (API nằm trong code JS)");
+            probe.add("Gọi trực tiếp GET " + call.capture.fullUrl + " bằng phiên đăng nhập hiện tại");
+            if (withResult) {
+                probe.add("Kết quả: HTTP " + call.capture.statusCode);
+            }
+            return probe;
         }
         List<Seg> segs = parse(call.groupPath);
         String pageUrl = target != null && !target.pageUrl.isEmpty() ? target.pageUrl : "";
@@ -178,7 +214,11 @@ public final class UiSteps {
         }
         boolean pageLoad = element == null;
         if (pageLoad) {
-            steps.add("Không cần bấm gì: API được gọi ngay khi trang tải xong");
+            if (withResult) {
+                steps.add("Không cần bấm gì: API được gọi ngay khi trang tải xong");
+            } else {
+                steps.add("(tự gọi khi trang tải)");
+            }
         } else {
             // If the control lives in a dialog, the step right before it on the same page opened that dialog
             boolean inPopup = areas.stream().anyMatch(a -> isPopup(a.kind));
@@ -217,6 +257,9 @@ public final class UiSteps {
             } else if (k.equals("search") || k.equals("ô tìm kiếm")) {
                 String v = target != null && !target.inputValue.isEmpty() ? target.inputValue : "từ khóa";
                 steps.add("Gõ \"" + v + "\" vào ô tìm kiếm \"" + label + "\" rồi nhấn Enter" + where);
+            } else if (k.equals("input") || k.equals("ô nhập")) {
+                String v = target != null && !target.inputValue.isEmpty() ? target.inputValue : "vài ký tự";
+                steps.add("Gõ \"" + v + "\" vào ô \"" + label + "\" và chờ danh sách gợi ý hiện ra" + where);
             } else if (k.equals("tab")) {
                 steps.add("Chọn tab \"" + label + "\"" + where);
             } else if (k.equals("toggle") || k.equals("công tắc")) {
@@ -227,16 +270,9 @@ public final class UiSteps {
                 steps.add("Bấm " + noun(element.kind) + " \"" + label + "\"" + where);
             }
         }
-        if (call.capture != null) {
+        if (withResult && call.capture != null) {
             steps.add("Kết quả: trình duyệt gọi " + call.capture.method + " " + call.capture.requestPathWithQuery);
         }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < steps.size(); i++) {
-            if (i > 0) {
-                sb.append('\n');
-            }
-            sb.append(i + 1).append(". ").append(steps.get(i));
-        }
-        return sb.toString();
+        return steps;
     }
 }

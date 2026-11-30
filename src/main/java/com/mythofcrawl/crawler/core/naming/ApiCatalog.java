@@ -221,6 +221,11 @@ public final class ApiCatalog {
         public final String structuralKey;
         public final String source;
         private volatile String observedCode = "";
+        private volatile boolean probed = false;
+
+        public boolean isProbed() {
+            return probed;
+        }
 
         Hint(String method, String template, String structuralKey, String source) {
             this.method = method;
@@ -567,6 +572,23 @@ public final class ApiCatalog {
                 h.observedCode = code;
             }
         }
+    }
+
+    /**
+     * Never-observed, never-probed hints whose verb is GET or unknown, marked as probed (each is tried once).
+     */
+    public synchronized List<Hint> takeProbeCandidates(int max) {
+        List<Hint> out = new ArrayList<>();
+        for (Hint h : hints.values()) {
+            if (out.size() >= max) {
+                break;
+            }
+            if (!h.isObserved() && !h.probed && (h.method.isEmpty() || "GET".equals(h.method))) {
+                h.probed = true;
+                out.add(h);
+            }
+        }
+        return out;
     }
 
     public synchronized Entry findByCode(String code) {

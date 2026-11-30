@@ -83,6 +83,11 @@ public final class CrawlConfig {
     private volatile boolean skipVendorFiles = true;
     /** On push, drop If-None-Match / If-Modified-Since so the server answers 200 with a full body (not 304). */
     private volatile boolean stripCacheHeadersOnPush = true;
+    /** "Số trang mẫu cho mỗi kiểu trang": pages visited per page template (product/article pages...), 0 = all. */
+    private volatile int samplesPerPageTemplate = 3;
+    /** "Gọi thử API GET có trong code": request never-triggered GET endpoints found in JS (off by default). */
+    private volatile boolean probeJsGetEndpoints = false;
+    private volatile int probeMaxPerPage = 5;
     /** Held action: reuse a real 2xx response already seen for the same endpoint as the fake answer. */
     private volatile boolean autoMockFromRealResponse = true;
     private volatile boolean relaxCspWhileCrawling = true;
@@ -563,6 +568,30 @@ public final class CrawlConfig {
         this.autoFillForms = autoFillForms;
     }
 
+    public int getSamplesPerPageTemplate() {
+        return samplesPerPageTemplate;
+    }
+
+    public void setSamplesPerPageTemplate(int v) {
+        this.samplesPerPageTemplate = Math.max(0, Math.min(1000, v));
+    }
+
+    public boolean isProbeJsGetEndpoints() {
+        return probeJsGetEndpoints;
+    }
+
+    public void setProbeJsGetEndpoints(boolean v) {
+        this.probeJsGetEndpoints = v;
+    }
+
+    public int getProbeMaxPerPage() {
+        return probeMaxPerPage;
+    }
+
+    public void setProbeMaxPerPage(int v) {
+        this.probeMaxPerPage = Math.max(1, Math.min(50, v));
+    }
+
     public String getExcludedPathsCsv() {
         return excludedPathsCsv;
     }
@@ -818,6 +847,9 @@ public final class CrawlConfig {
         m.put("skipVendorFiles", skipVendorFiles);
         m.put("stripCacheHeadersOnPush", stripCacheHeadersOnPush);
         m.put("autoMockFromRealResponse", autoMockFromRealResponse);
+        m.put("samplesPerPageTemplate", samplesPerPageTemplate);
+        m.put("probeJsGetEndpoints", probeJsGetEndpoints);
+        m.put("probeMaxPerPage", probeMaxPerPage);
         m.put("relaxCspWhileCrawling", relaxCspWhileCrawling);
         m.put("captureJsEndpoints", captureJsEndpoints);
         m.put("bypassServiceWorker", bypassServiceWorker);
@@ -870,6 +902,9 @@ public final class CrawlConfig {
             skipVendorFiles = MiniJson.asBoolean(m, "skipVendorFiles", skipVendorFiles);
             stripCacheHeadersOnPush = MiniJson.asBoolean(m, "stripCacheHeadersOnPush", stripCacheHeadersOnPush);
             autoMockFromRealResponse = MiniJson.asBoolean(m, "autoMockFromRealResponse", autoMockFromRealResponse);
+            setSamplesPerPageTemplate(asInt(m.get("samplesPerPageTemplate"), samplesPerPageTemplate));
+            probeJsGetEndpoints = MiniJson.asBoolean(m, "probeJsGetEndpoints", probeJsGetEndpoints);
+            setProbeMaxPerPage(asInt(m.get("probeMaxPerPage"), probeMaxPerPage));
             relaxCspWhileCrawling = MiniJson.asBoolean(m, "relaxCspWhileCrawling", relaxCspWhileCrawling);
             captureJsEndpoints = MiniJson.asBoolean(m, "captureJsEndpoints", captureJsEndpoints);
             bypassServiceWorker = MiniJson.asBoolean(m, "bypassServiceWorker", bypassServiceWorker);
