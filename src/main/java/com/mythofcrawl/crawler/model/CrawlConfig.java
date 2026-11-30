@@ -46,6 +46,7 @@ public final class CrawlConfig {
         public Map<String, Object> toAgentMap() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("host", hostPattern);
+            m.put("hostPattern", hostPattern); // field name read by crawler-agent.js isAllowedUrl()
             m.put("pathPrefix", pathPrefix);
             m.put("wildcardSuffix", wildcardSuffix);
             return m;
@@ -70,6 +71,20 @@ public final class CrawlConfig {
     private volatile int cascadeSettleMs = 8000;
     /** On explicit Logger++ push, refresh Cookie/Authorization/CSRF headers from the latest live traffic. */
     private volatile boolean refreshAuthOnPush = true;
+    /** "Đường dẫn cấm vào": path prefixes never visited even inside the allowed scope (e.g. /pathA/admin). */
+    private volatile String excludedPathsCsv = "";
+    /** "Tham số tách API": parameter names whose value identifies a different API (e.g. type, action). */
+    private volatile String splitParamsCsv = "";
+    /** "Tự gộp ID ngẫu nhiên": learn {param} positions from >= 3 data-like values. */
+    private volatile boolean autoMergeIds = true;
+    /** "Giữ file HTML/JS/CSS": keep in-scope static files so they can be pushed to Logger++. */
+    private volatile boolean captureStaticFiles = true;
+    /** Skip well-known library bundles (vendor, jquery, react-dom, polyfills...) when keeping static files. */
+    private volatile boolean skipVendorFiles = true;
+    /** On push, drop If-None-Match / If-Modified-Since so the server answers 200 with a full body (not 304). */
+    private volatile boolean stripCacheHeadersOnPush = true;
+    /** Held action: reuse a real 2xx response already seen for the same endpoint as the fake answer. */
+    private volatile boolean autoMockFromRealResponse = true;
     private volatile boolean relaxCspWhileCrawling = true;
     private volatile boolean captureJsEndpoints = true;
     private volatile boolean bypassServiceWorker = true;
@@ -218,6 +233,9 @@ public final class CrawlConfig {
     }
 
     public boolean hasPathScopeRestriction() {
+        if (!getExcludedPaths().isEmpty()) {
+            return true;
+        }
         for (ScopeRule r : getEffectiveScopeRules()) {
             if (!r.pathPrefix.isEmpty()) {
                 return true;
@@ -309,6 +327,9 @@ public final class CrawlConfig {
 
             List<ScopeRule> rules = getEffectiveScopeRules();
             if (rules.isEmpty()) {
+                return false;
+            }
+            if (isUrlExcluded(trimmed)) {
                 return false;
             }
             for (ScopeRule r : rules) {
@@ -542,6 +563,140 @@ public final class CrawlConfig {
         this.autoFillForms = autoFillForms;
     }
 
+    public String getExcludedPathsCsv() {
+        return excludedPathsCsv;
+    }
+
+    public void setExcludedPathsCsv(String csv) {
+        this.excludedPathsCsv = csv != null ? csv.trim() : "";
+    }
+
+    /** Normalized excluded path prefixes ("/pathA/admin"). */
+    public List<String> getExcludedPaths() {
+        List<String> out = new ArrayList<>();
+        for (String part : excludedPathsCsv.split("[,;\\s]+")) {
+            String p = part.trim();
+            if (p.isEmpty()) {
+                continue;
+            }
+            if (p.regionMatches(true, 0, "http://", 0, 7) || p.regionMatches(true, 0, "https://", 0, 8)) {
+                try {
+                    String rp = URI.create(p).getRawPath();
+                    p = rp == null || rp.isEmpty() ? "/" : rp;
+                } catch (Exception ignored) {
+                    continue;
+                }
+            } else {
+                int slash = p.indexOf('/');
+                if (slash > 0 && p.substring(0, slash).contains(".")) {
+                    p = p.substring(slash); // "domainABC.com/pathA/admin" -> "/pathA/admin"
+                }
+            }
+            if (!p.startsWith("/")) {
+                p = "/" + p;
+            }
+            if (p.length() > 1 && !"/".equals(p)) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+
+    /** True when the URL path (or SPA hash route) falls under an excluded prefix. */
+    public boolean isUrlExcluded(String rawUrl) {
+        List<String> ex = getExcludedPaths();
+        if (ex.isEmpty() || rawUrl == null || rawUrl.isBlank()) {
+            return false;
+        }
+        String path = "/";
+        String hashRoute = "";
+        try {
+            String t = unwrapMarkdownLinks(rawUrl).trim();
+            if (t.startsWith("/")) {
+                t = "http://x" + t;
+            }
+            URI u = URI.create(t);
+            path = u.getRawPath() == null || u.getRawPath().isEmpty() ? "/" : u.getRawPath();
+            String frag = u.getRawFragment();
+            if (frag != null && (frag.startsWith("/") || frag.startsWith("!/"))) {
+                hashRoute = frag.startsWith("!/") ? frag.substring(1) : frag;
+                int q = hashRoute.indexOf('?');
+                if (q >= 0) {
+                    hashRoute = hashRoute.substring(0, q);
+                }
+            }
+        } catch (Exception ignored) {
+            return false;
+        }
+        for (String p : ex) {
+            boolean wildcard = p.endsWith("*");
+            String prefix = wildcard ? p.substring(0, p.length() - 1) : p;
+            if (pathMatchesPrefix(path, prefix, wildcard)
+                || (!hashRoute.isEmpty() && pathMatchesPrefix(hashRoute, prefix, wildcard))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public String getSplitParamsCsv() {
+        return splitParamsCsv;
+    }
+
+    public void setSplitParamsCsv(String csv) {
+        this.splitParamsCsv = csv != null ? csv.trim() : "";
+    }
+
+    public List<String> getSplitParams() {
+        List<String> out = new ArrayList<>();
+        for (String part : splitParamsCsv.split("[,;\\s]+")) {
+            if (!part.isBlank()) {
+                out.add(part.trim());
+            }
+        }
+        return out;
+    }
+
+    public boolean isAutoMergeIds() {
+        return autoMergeIds;
+    }
+
+    public void setAutoMergeIds(boolean v) {
+        this.autoMergeIds = v;
+    }
+
+    public boolean isCaptureStaticFiles() {
+        return captureStaticFiles;
+    }
+
+    public void setCaptureStaticFiles(boolean v) {
+        this.captureStaticFiles = v;
+    }
+
+    public boolean isSkipVendorFiles() {
+        return skipVendorFiles;
+    }
+
+    public void setSkipVendorFiles(boolean v) {
+        this.skipVendorFiles = v;
+    }
+
+    public boolean isStripCacheHeadersOnPush() {
+        return stripCacheHeadersOnPush;
+    }
+
+    public void setStripCacheHeadersOnPush(boolean v) {
+        this.stripCacheHeadersOnPush = v;
+    }
+
+    public boolean isAutoMockFromRealResponse() {
+        return autoMockFromRealResponse;
+    }
+
+    public void setAutoMockFromRealResponse(boolean v) {
+        this.autoMockFromRealResponse = v;
+    }
+
     public boolean isSmartVirtualEcho() {
         return smartVirtualEcho;
     }
@@ -656,6 +811,13 @@ public final class CrawlConfig {
         m.put("smartVirtualEcho", smartVirtualEcho);
         m.put("cascadeSettleMs", cascadeSettleMs);
         m.put("refreshAuthOnPush", refreshAuthOnPush);
+        m.put("excludedPathsCsv", excludedPathsCsv);
+        m.put("splitParamsCsv", splitParamsCsv);
+        m.put("autoMergeIds", autoMergeIds);
+        m.put("captureStaticFiles", captureStaticFiles);
+        m.put("skipVendorFiles", skipVendorFiles);
+        m.put("stripCacheHeadersOnPush", stripCacheHeadersOnPush);
+        m.put("autoMockFromRealResponse", autoMockFromRealResponse);
         m.put("relaxCspWhileCrawling", relaxCspWhileCrawling);
         m.put("captureJsEndpoints", captureJsEndpoints);
         m.put("bypassServiceWorker", bypassServiceWorker);
@@ -701,6 +863,13 @@ public final class CrawlConfig {
             smartVirtualEcho = MiniJson.asBoolean(m, "smartVirtualEcho", smartVirtualEcho);
             setCascadeSettleMs(asInt(m.get("cascadeSettleMs"), cascadeSettleMs));
             refreshAuthOnPush = MiniJson.asBoolean(m, "refreshAuthOnPush", refreshAuthOnPush);
+            setExcludedPathsCsv(MiniJson.asString(m, "excludedPathsCsv", excludedPathsCsv));
+            setSplitParamsCsv(MiniJson.asString(m, "splitParamsCsv", splitParamsCsv));
+            autoMergeIds = MiniJson.asBoolean(m, "autoMergeIds", autoMergeIds);
+            captureStaticFiles = MiniJson.asBoolean(m, "captureStaticFiles", captureStaticFiles);
+            skipVendorFiles = MiniJson.asBoolean(m, "skipVendorFiles", skipVendorFiles);
+            stripCacheHeadersOnPush = MiniJson.asBoolean(m, "stripCacheHeadersOnPush", stripCacheHeadersOnPush);
+            autoMockFromRealResponse = MiniJson.asBoolean(m, "autoMockFromRealResponse", autoMockFromRealResponse);
             relaxCspWhileCrawling = MiniJson.asBoolean(m, "relaxCspWhileCrawling", relaxCspWhileCrawling);
             captureJsEndpoints = MiniJson.asBoolean(m, "captureJsEndpoints", captureJsEndpoints);
             bypassServiceWorker = MiniJson.asBoolean(m, "bypassServiceWorker", bypassServiceWorker);

@@ -269,6 +269,17 @@ public final class CrawlSessionController {
     }
 
     public void exportReportAsync(Component parent, String fmt) {
+        com.mythofcrawl.crawler.excel.ApiInventoryExporter.Options xlsxOptions = null;
+        if ("xlsx".equals(fmt)) {
+            xlsxOptions = com.mythofcrawl.crawler.ui.dialogs.ExportOptionsDialog.show(parent,
+                com.mythofcrawl.crawler.excel.ApiInventoryExporter.accountsIn(state.getActionGroups()),
+                state.getCrossRoleResults().size());
+            if (xlsxOptions == null) {
+                return;
+            }
+            xlsxOptions.crossResults = new java.util.ArrayList<>(state.getCrossRoleResults());
+        }
+        final com.mythofcrawl.crawler.excel.ApiInventoryExporter.Options finalXlsxOptions = xlsxOptions;
         String ext = "tmoc".equals(fmt) ? "json" : fmt;
         String defaultName = "tmoc".equals(fmt) ? "theMythOfCrawl_targets.json"
             : ("xlsx".equals(fmt) ? ("API_Inventory_" + new java.text.SimpleDateFormat("yyyyMMdd_HHmm").format(new java.util.Date()) + ".xlsx")
@@ -289,7 +300,7 @@ public final class CrawlSessionController {
             @Override
             protected Void doInBackground() throws Exception {
                 if ("xlsx".equals(fmt)) {
-                    com.mythofcrawl.crawler.excel.ApiInventoryExporter.export(out, store, snapMatcher);
+                    com.mythofcrawl.crawler.excel.ApiInventoryExporter.export(out, store, snapMatcher, finalXlsxOptions);
                 } else if ("csv".equals(fmt)) {
                     ReportExporter.exportCsv(out, snapMatcher, extras, store, state);
                 } else if ("json".equals(fmt)) {

@@ -425,7 +425,7 @@ public final class CrawlerTabPanel extends JPanel {
         refreshModeFromState();
         refreshSafetySummary();
         refreshPendingCount();
-        logFromUi("theMythOfCrawl Crawler V_1.2_beta sẵn sàng [Form TEXT: \""
+        logFromUi("theMythOfCrawl Crawler V_1.3_beta sẵn sàng [Form TEXT: \""
             + this.config.getFormFillProfile().get(FormFillProfile.Field.TEXT) + "\"].");
     }
 
@@ -562,7 +562,7 @@ public final class CrawlerTabPanel extends JPanel {
         miImport.addActionListener(e -> onImportExcel());
 
         JMenu mExport = new JMenu("Xuất báo cáo");
-        JMenuItem miXlsx = new JMenuItem("Excel API Inventory (.xlsx) - đặt tên, Action, chưa gọi...");
+        JMenuItem miXlsx = new JMenuItem("Excel danh sách API (.xlsx) - chọn tài khoản, lọc, sắp xếp...");
         miXlsx.addActionListener(e -> controller.exportReportAsync(this, "xlsx"));
         mExport.add(miXlsx);
         mExport.addSeparator();
@@ -616,6 +616,37 @@ public final class CrawlerTabPanel extends JPanel {
             refreshActiveTab();
         });
 
+        // "Tài khoản đang crawl": its headers (x-crawl-roles / x-crawl-account...) go on every in-scope request
+        JMenu mAccount = new JMenu("Tài khoản đang crawl");
+        javax.swing.ButtonGroup accGroup = new javax.swing.ButtonGroup();
+        String activeId = roleStore.getActiveRoleId();
+        javax.swing.JRadioButtonMenuItem miNoAcc = new javax.swing.JRadioButtonMenuItem(
+            "Không gắn tài khoản", activeId.isEmpty() || roleStore.getActiveRole() == null);
+        miNoAcc.addActionListener(e -> setActiveCrawlAccount(null));
+        accGroup.add(miNoAcc);
+        mAccount.add(miNoAcc);
+        for (com.mythofcrawl.crawler.core.auth.RoleProfile rp : roleStore.snapshotRoles()) {
+            if (!rp.enabled) {
+                continue;
+            }
+            javax.swing.JRadioButtonMenuItem mi = new javax.swing.JRadioButtonMenuItem(
+                rp.identityLabel() + "   (" + rp.headers.size() + " header, " + rp.cookies.size() + " cookie)",
+                rp.id.equals(activeId));
+            mi.addActionListener(e -> setActiveCrawlAccount(rp));
+            accGroup.add(mi);
+            mAccount.add(mi);
+        }
+        mAccount.addSeparator();
+        JMenuItem miManageAcc = new JMenuItem("Quản lý tài khoản / header định danh...");
+        miManageAcc.addActionListener(e -> mainTabs.setSelectedIndex(TAB_ROLES));
+        mAccount.add(miManageAcc);
+
+        JMenuItem miCrossRole = new JMenuItem("Thử quyền chéo giữa tài khoản...");
+        miCrossRole.addActionListener(e -> openCrossRoleDialog());
+
+        menu.add(mAccount);
+        menu.add(miCrossRole);
+        menu.addSeparator();
         menu.add(miImport);
         menu.add(mExport);
         menu.add(miHost);
@@ -629,6 +660,38 @@ public final class CrawlerTabPanel extends JPanel {
         menu.addSeparator();
         menu.add(miReset);
         menu.show(btnMoreMenu, 0, btnMoreMenu.getHeight());
+    }
+
+    private com.mythofcrawl.crawler.ui.dialogs.CrossRoleTestDialog crossRoleDialog;
+
+    private void openCrossRoleDialog() {
+        if (pushManager == null) {
+            return;
+        }
+        if (crossRoleDialog == null) {
+            crossRoleDialog = new com.mythofcrawl.crawler.ui.dialogs.CrossRoleTestDialog(
+                SwingUtilities.getWindowAncestor(this), state, roleStore, pushManager);
+        } else {
+            crossRoleDialog.reloadChoices();
+        }
+        crossRoleDialog.setVisible(true);
+        crossRoleDialog.toFront();
+    }
+
+    /** Selects (or clears) the account whose identity headers are attached while crawling. */
+    public void setActiveCrawlAccount(com.mythofcrawl.crawler.core.auth.RoleProfile rp) {
+        roleStore.setActiveRole(rp != null ? rp.id : "");
+        if (onPersistConfig != null) {
+            onPersistConfig.run();
+        }
+        String msg = rp == null
+            ? "Đã bỏ gắn tài khoản: request đi nguyên bản, API không gắn nhãn tài khoản."
+            : "Đang crawl bằng tài khoản " + rp.identityLabel() + " | gắn: "
+                + com.mythofcrawl.crawler.proxy.IdentityInjector.describe(rp);
+        logFromUi(msg);
+        if (toast != null) {
+            toast.show(Theme.Token.INFO, "Tài khoản đang crawl", rp == null ? "Không gắn" : rp.identityLabel());
+        }
     }
 
     private void startAutoCrawlFromUi() {
@@ -1010,6 +1073,7 @@ public final class CrawlerTabPanel extends JPanel {
         disposeDialog(composerDialog);
         disposeDialog(detachedTreeDialog);
         disposeDialog(spotlightDialog);
+        disposeDialog(crossRoleDialog);
     }
 
     private static void closeSub(AutoCloseable c) {

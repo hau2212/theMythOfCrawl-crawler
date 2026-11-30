@@ -30,7 +30,7 @@ if [ "${#TEST_SOURCES[@]}" -gt 0 ]; then
   javac --release 17 -encoding UTF-8 -Xlint:unchecked,deprecation -cp "$BUILD_MAIN:$LIB_JAR" -d "$BUILD_TEST" "${TEST_SOURCES[@]}"
   RUN_CP="$BUILD_TEST:$BUILD_MAIN:$LIB_JAR"
   cd "$ROOT"
-  for suite in CrawlerUnitTests DeepCrawlerTests BlueprintGuardTests InventoryUpgradeTests; do
+  for suite in CrawlerUnitTests DeepCrawlerTests BlueprintGuardTests InventoryUpgradeTests AccountAndCoverageTests; do
     echo "Running $suite..."
     java -Djava.awt.headless=true -cp "$RUN_CP" "com.mythofcrawl.crawler.$suite"
   done

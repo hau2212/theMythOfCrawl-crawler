@@ -54,7 +54,12 @@ public final class ActionGroup {
     }
 
     ApiCall findDuplicateCall(String endpointKey, String paramSig, int statusCode) {
-        String key = dedupKey(endpointKey, paramSig, statusCode);
+        return findDuplicateCall(endpointKey, paramSig, statusCode, "");
+    }
+
+    /** Duplicate lookup per crawl account: account B hitting the same API in the same action is kept separately. */
+    ApiCall findDuplicateCall(String endpointKey, String paramSig, int statusCode, String identity) {
+        String key = dedupKey(endpointKey, paramSig, statusCode) + identitySuffix(identity);
         rwl.readLock().lock();
         try {
             return dedupIndex.get(key);
@@ -76,13 +81,18 @@ public final class ActionGroup {
         rwl.writeLock().lock();
         try {
             calls.add(call);
-            String dKey = dedupKey(call.endpointKey, call.paramSig, call.capture.statusCode);
+            String dKey = dedupKey(call.endpointKey, call.paramSig, call.capture.statusCode)
+                + identitySuffix(call.capture.getIdentityLabel());
             dedupIndex.putIfAbsent(dKey, call);
             firstByEndpoint.putIfAbsent(call.endpointKey, call);
             lastSeenMs = System.currentTimeMillis();
         } finally {
             rwl.writeLock().unlock();
         }
+    }
+
+    private static String identitySuffix(String identity) {
+        return identity == null || identity.isEmpty() ? "" : "\u0001" + identity;
     }
 
     void addGroupNote(AuditNote note) {

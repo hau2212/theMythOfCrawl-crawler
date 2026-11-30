@@ -192,14 +192,29 @@ public final class ActionGroupStore {
             return null;
         }
         String sig = paramSig(cap.paramKeys);
+        if (!cap.isStaticFile() && endpointKey != null) {
+            // ?action=save vs ?action=delete, JSON-RPC "method", declared split params => distinct APIs everywhere
+            String body = requestBodyText(cap);
+            String rpc = jsonRpcMethod(cap.requestContentType, body);
+            if (rpc.isEmpty()) {
+                rpc = com.mythofcrawl.crawler.core.naming.ApiNamer.rpcAction(cap.requestPathWithQuery);
+            }
+            String split = splitDiscriminator(cap.requestPathWithQuery, cap.requestContentType, body);
+            String disc = (rpc.isEmpty() ? "" : "fn=" + rpc) + (split.isEmpty() ? "" : (rpc.isEmpty() ? "" : "&") + split);
+            if (!disc.isEmpty()) {
+                endpointKey = endpointKey + " [" + disc + "]";
+            }
+        }
 
         rwl.writeLock().lock();
         try {
-            ApiCall exactDup = group.findDuplicateCall(endpointKey, sig, cap.statusCode);
+            ApiCall exactDup = group.findDuplicateCall(endpointKey, sig, cap.statusCode, cap.getIdentityLabel());
             if (exactDup != null) {
                 exactDup.incrementHits();
-                catalog.observe(cap.method, cap.host, cap.requestPathWithQuery, graphqlOp, cap.requestContentType,
-                    mimeType, cap.isHeld(), cap.statusCode, group.actionPath, cap.fullUrl, group.pageUrl, cap.paramKeys);
+                if (!cap.isStaticFile()) {
+                    observeInCatalog(cap, graphqlOp, mimeType, group);
+                    applyCatalogRemaps();
+                }
                 version.incrementAndGet();
                 return exactDup;
             }
@@ -215,15 +230,24 @@ public final class ActionGroupStore {
                 uid, epoch, group.id, group.actionPath, group.callCount() + 1, cap,
                 endpointKey, graphqlOp, excelStt, excelPath, mimeType, version::incrementAndGet,
                 group.getActionTrail());
-            ApiCatalog.Entry inv = catalog.observe(cap.method, cap.host, cap.requestPathWithQuery, graphqlOp,
-                cap.requestContentType, mimeType, cap.isHeld(), cap.statusCode, group.actionPath, cap.fullUrl,
-                group.pageUrl, cap.paramKeys);
+            if (cap.isStaticFile()) {
+                // static files (JS/CSS/map) are kept only for Logger++ push: no inventory code, no cascade logic
+                group.addCall(call);
+                call.setOrderInGroup(group.callCount());
+                byCallUid.put(uid, call);
+                totalCalls++;
+                version.incrementAndGet();
+                return call;
+            }
+            ApiCatalog.Entry inv = observeInCatalog(cap, graphqlOp, mimeType, group);
             call.applyCatalogEntry(inv);
+            applyCatalogRemaps();
             // Causal chain: the most recent state-changing call already in this action group is the trigger
             ApiCall trigger = null;
             for (ApiCall prior : group.getCalls()) {
                 long gap = cap.capturedAtMillis - prior.capture.capturedAtMillis;
-                if (prior.isStateChanging() && gap >= 0 && gap <= CASCADE_WINDOW_MS) {
+                if (prior.isStateChanging() && gap >= 0 && gap <= CASCADE_WINDOW_MS && !prior.capture.isStaticFile()
+                    && prior.capture.getIdentityLabel().equals(cap.getIdentityLabel())) {
                     trigger = prior;
                 }
             }
@@ -235,7 +259,7 @@ public final class ActionGroupStore {
                 call.setCausedBy(trigger);
                 if (!call.isStateChanging()) {
                     addNote(call, AuditNote.Severity.INFO, AuditNote.Type.CASCADE,
-                        "Gọi sau action " + trigger.inventoryLabel() + " (đẩy kèm theo chuỗi để có trạng thái đúng)");
+                        "Chạy theo sau thao tác " + trigger.inventoryLabel() + " (nên đẩy kèm để có trạng thái đúng)");
                 }
             }
 
@@ -243,7 +267,7 @@ public final class ActionGroupStore {
             int status = cap.statusCode;
             if (cap.isHeld()) {
                 addNote(call, AuditNote.Severity.INFO, AuditNote.Type.HELD_ACTION,
-                    "Đã giữ tại Proxy (" + cap.holdMode + "), server chưa nhận request này."
+                    "Bị giữ lại (" + CapturedApiEntry.friendlyHoldMode(cap.holdMode) + "): server chưa nhận request này."
                         + " Duyệt rồi đẩy qua Logger++ để gửi thật và lấy HTTP status thật.");
                 if (es == null) {
                     es = new EndpointStats(cap.paramKeys, group.actionPath);
@@ -306,6 +330,111 @@ public final class ActionGroupStore {
         } finally {
             rwl.writeLock().unlock();
         }
+    }
+
+    private ApiCatalog.Entry observeInCatalog(CapturedApiEntry cap, String graphqlOp, String mimeType, ActionGroup group) {
+        String body = requestBodyText(cap);
+        String rpcHint = jsonRpcMethod(cap.requestContentType, body);
+        String split = splitDiscriminator(cap.requestPathWithQuery, cap.requestContentType, body);
+        return catalog.observe(cap.method, cap.host, cap.requestPathWithQuery, graphqlOp, rpcHint, split,
+            cap.requestContentType, mimeType, cap.isHeld(), cap.statusCode, group.actionPath, cap.fullUrl,
+            group.pageUrl, cap.paramKeys);
+    }
+
+    /** Re-labels already recorded calls whose inventory entry was merged/renamed by the ID learner. */
+    private void applyCatalogRemaps() {
+        Map<String, ApiCatalog.Entry> remaps = catalog.drainRemaps();
+        if (remaps.isEmpty()) {
+            return;
+        }
+        for (ApiCall c : byCallUid.values()) {
+            ApiCatalog.Entry e = remaps.get(c.getApiCode());
+            if (e != null) {
+                c.applyCatalogEntry(e);
+            }
+        }
+    }
+
+    /** Re-applies pending remaps (after a manual merge triggered from the UI). */
+    public void refreshInventoryLabels() {
+        rwl.writeLock().lock();
+        try {
+            applyCatalogRemaps();
+            version.incrementAndGet();
+        } finally {
+            rwl.writeLock().unlock();
+        }
+    }
+
+    private static String requestBodyText(CapturedApiEntry cap) {
+        byte[] raw = cap.requestBytes;
+        if (raw == null || raw.length == 0) {
+            return "";
+        }
+        int start = -1;
+        for (int i = 0; i + 3 < raw.length; i++) {
+            if (raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n') {
+                start = i + 4;
+                break;
+            }
+        }
+        if (start < 0 || start >= raw.length) {
+            return "";
+        }
+        int len = Math.min(raw.length - start, 64 * 1024);
+        return new String(raw, start, len, java.nio.charset.StandardCharsets.UTF_8).trim();
+    }
+
+    /** JSON-RPC style {"jsonrpc":"2.0","method":"user.save"} (or {"method":"x","params":...}) function name. */
+    static String jsonRpcMethod(String contentType, String body) {
+        if (body == null || !body.startsWith("{") || body.length() > 64 * 1024) {
+            return "";
+        }
+        if (contentType != null && !contentType.toLowerCase(java.util.Locale.ROOT).contains("json") && !body.contains("\"jsonrpc\"")) {
+            return "";
+        }
+        try {
+            Map<String, Object> obj = MiniJson.parseObject(body);
+            Object m = obj.get("method");
+            if (m instanceof String && (obj.containsKey("jsonrpc") || obj.containsKey("params"))) {
+                String v = ((String) m).trim();
+                return v.length() <= 80 ? v : "";
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    /** "type=daily" for each declared split parameter found in the query string or top-level JSON body. */
+    String splitDiscriminator(String pathWithQuery, String contentType, String body) {
+        java.util.Set<String> names = catalog.getSplitParams();
+        if (names.isEmpty()) {
+            return "";
+        }
+        List<String> parts = new ArrayList<>();
+        Map<String, Object> json = null;
+        for (String n : names) {
+            String v = com.mythofcrawl.crawler.core.naming.ApiNamer.queryParam(pathWithQuery, n);
+            if (v.isEmpty() && body != null && body.startsWith("{")) {
+                if (json == null) {
+                    try {
+                        json = MiniJson.parseObject(body);
+                    } catch (Exception ex) {
+                        json = new LinkedHashMap<>();
+                    }
+                }
+                for (Map.Entry<String, Object> e : json.entrySet()) {
+                    if (e.getKey().equalsIgnoreCase(n) && e.getValue() != null && !(e.getValue() instanceof Map)
+                        && !(e.getValue() instanceof List)) {
+                        v = String.valueOf(e.getValue());
+                    }
+                }
+            }
+            if (!v.isEmpty() && v.length() <= 60) {
+                parts.add(n + "=" + v);
+            }
+        }
+        return String.join("&", parts);
     }
 
     private void addNote(ApiCall call, AuditNote.Severity sev, AuditNote.Type type, String msg) {

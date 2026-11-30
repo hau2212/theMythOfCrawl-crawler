@@ -315,6 +315,26 @@ public final class CrawlState {
     private final AtomicInteger inFlightTargetRequests = new AtomicInteger(0);
 
     private final ActionGroupStore actionGroups = new ActionGroupStore();
+    /** "Mẫu trả lời giả" per endpoint for held actions. */
+    private final com.mythofcrawl.crawler.core.guardrail.MockResponseStore mockResponses =
+        new com.mythofcrawl.crawler.core.guardrail.MockResponseStore();
+    /** "Cho gửi thật 1 lần" tickets. */
+    private final com.mythofcrawl.crawler.core.guardrail.OneShotAllowList oneShotAllow =
+        new com.mythofcrawl.crawler.core.guardrail.OneShotAllowList();
+    /** Results of "Thử quyền chéo" runs (kept for the Excel export). */
+    private final java.util.List<CrossRoleResult> crossRoleResults = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    public com.mythofcrawl.crawler.core.guardrail.MockResponseStore getMockResponses() {
+        return mockResponses;
+    }
+
+    public com.mythofcrawl.crawler.core.guardrail.OneShotAllowList getOneShotAllow() {
+        return oneShotAllow;
+    }
+
+    public java.util.List<CrossRoleResult> getCrossRoleResults() {
+        return crossRoleResults;
+    }
 
     // Discovery & skipped actions (guarded by discoveryLock)
     private final List<SkippedAction> skippedDangerActions = new ArrayList<>();

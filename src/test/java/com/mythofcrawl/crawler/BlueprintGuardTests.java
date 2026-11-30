@@ -609,7 +609,7 @@ public final class BlueprintGuardTests {
             assertNotNull("version.properties exists on classpath", in);
             Properties props = new Properties();
             props.load(in);
-            assertEquals("Version is V_1.2_beta", "V_1.2_beta", props.getProperty("version"));
+            assertEquals("Version is V_1.3_beta", "V_1.3_beta", props.getProperty("version"));
         }
 
         InstantEventBus bus = new InstantEventBus();

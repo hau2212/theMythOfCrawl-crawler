@@ -94,6 +94,7 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
     private final StaticJsScanner jsScanner;
     private volatile ExcelSpecMatcher matcher;
     private volatile LiveIdPool liveIdPool;
+    private volatile java.util.function.Supplier<String> identitySupplier = () -> "";
     private volatile boolean agentArmed = true;
     private volatile boolean passiveCapture = false;
     private volatile Consumer<ExcelSpecMatcher> onMatcherUpdated;
@@ -148,6 +149,20 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
 
     public void shutdown() {
         captureExecutor.shutdownNow();
+    }
+
+    /** Supplies the active crawl account label ("A / account-a") stamped on every captured API. */
+    public void setIdentitySupplier(java.util.function.Supplier<String> supplier) {
+        this.identitySupplier = supplier != null ? supplier : () -> "";
+    }
+
+    private String currentIdentity() {
+        try {
+            String v = identitySupplier.get();
+            return v != null ? v : "";
+        } catch (Exception ex) {
+            return "";
+        }
     }
 
     public void setOnMatcherUpdated(Consumer<ExcelSpecMatcher> onMatcherUpdated) {
@@ -306,9 +321,17 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
         boolean excelLoaded = currentMatcher != null && currentMatcher.isLoaded();
 
         // Pre-filter static assets BEFORE copying any byte[] arrays
+        String staticKind = "";
         if (isStaticAsset(pathWithQuery)) {
             if (!excelLoaded || currentMatcher.findMatch(method, pathWithQuery, config) == null) {
-                return;
+                // "Giữ file HTML/JS/CSS": keep in-scope code files (not images/fonts) for an explicit Logger++ push
+                String kind = staticFileKind(pathWithQuery);
+                int st = resp.statusCode();
+                if (!config.isCaptureStaticFiles() || kind.isEmpty() || !"GET".equals(method) || st < 200 || st >= 300
+                    || (config.isSkipVendorFiles() && isVendorFile(pathWithQuery))) {
+                    return;
+                }
+                staticKind = kind;
             }
         }
 
@@ -358,6 +381,9 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
         final HttpRequestResponse finalTempStore = tempStore;
         final long captureGen = state.getResetGeneration();
         final long capturedAt = System.currentTimeMillis();
+        final String identity = currentIdentity();
+        final String fileKind = !staticKind.isEmpty() ? staticKind
+            : ("HTML".equalsIgnoreCase(mimeLabel) && "GET".equals(method) ? "HTML" : "");
         final String host = svc.host();
         final int port = svc.port();
         final boolean https = svc.secure();
@@ -371,7 +397,7 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
                 host, port, https, referer, reqCt, respCt, respEncoding,
                 reqPreview, reqBodyForParams, respPreview, respBodyBounded,
                 finalTempStore, httpMode, status, respLen, mimeLabel,
-                boundCtx, statusAtCapture, capturedAt
+                boundCtx, statusAtCapture, capturedAt, identity, fileKind
             );
         });
     }
@@ -400,11 +426,28 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
         String mimeLabel,
         CrawlState.ActionContextSnapshot boundCtx,
         CrawlState.Status statusAtCapture,
-        long capturedAt
+        long capturedAt,
+        String identity,
+        String fileKind
     ) {
         String actionPath = boundCtx != null && boundCtx.actionPath != null
             ? boundCtx.actionPath : state.getCurrentActionPath();
         ActionGroup group = boundCtx != null ? boundCtx.group : null;
+
+        if (fileKind != null && !fileKind.isEmpty() && !"HTML".equals(fileKind)) {
+            // Static code file: grouped under "[File tĩnh] > JS|CSS|MAP", no inventory code, pushable to Logger++
+            String filePath = config.getRouteRootLabel() + " > [File tĩnh] > " + fileKind;
+            ActionGroup fileGroup = state.getActionGroups().openGroup(filePath, "file", fileKind, referer != null ? referer : "");
+            CapturedApiEntry fileCap = new CapturedApiEntry(
+                "-", method, fullUrl, pathWithQuery, host, port, https, filePath,
+                reqPreview, respPreview, status, respLen, java.util.Collections.emptySet(), capturedAt,
+                tempStore, httpMode, CapturedApiEntry.sha256Hex(respPreview), reqCt, "");
+            fileCap.setIdentityLabel(identity);
+            fileCap.setResourceKind(fileKind);
+            state.getActionGroups().recordCall(fileGroup, fileCap, "FILE " + pathWithQuery, "", "", "", false, false, mimeLabel);
+            notifyUi();
+            return;
+        }
 
         if (statusAtCapture != CrawlState.Status.RUNNING) {
             if (referer != null && !referer.isEmpty()) {
@@ -465,6 +508,8 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
             method, fullUrl, pathWithQuery, host, port, https,
             actionPath, reqPreview, respPreview, status, respLen, params, capturedAt,
             tempStore, httpMode, sha, reqCt, "");
+        cap.setIdentityLabel(identity);
+        cap.setResourceKind(fileKind);
 
         ApiCall recordedCall = state.getActionGroups().recordCall(
             group, cap, endpointKey, graphqlOp, excelStt, excelSpecPath, excelLoaded, excelUpgraded, mimeLabel);
@@ -531,6 +576,7 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
         final long captureGen = state.getResetGeneration();
         final long heldAt = System.currentTimeMillis();
         final String mode = holdMode != null && !holdMode.isEmpty() ? holdMode : "HOLD_AT_PROXY";
+        final String identity = currentIdentity();
         final ExcelSpecMatcher currentMatcher = this.matcher;
 
         captureExecutor.execute(() -> {
@@ -569,6 +615,7 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
             if (finalLossless != null) {
                 cap.attachHeldRequestStore(finalLossless);
             }
+            cap.setIdentityLabel(identity);
             ApiCall call = state.getActionGroups().recordCall(
                 group, cap, endpointKey, graphqlOp, excelStt, excelSpecPath, excelLoaded, false, "");
             if (call != null && call.getHits() == 1) {
@@ -697,6 +744,41 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
             return ba.getBytes();
         }
         return ba.subArray(0, maxBytes).getBytes();
+    }
+
+    /** "JS" / "CSS" / "MAP" for code files worth pushing; "" for images, fonts, media. */
+    static String staticFileKind(String pathWithQuery) {
+        if (pathWithQuery == null) {
+            return "";
+        }
+        int q = pathWithQuery.indexOf('?');
+        String p = (q >= 0 ? pathWithQuery.substring(0, q) : pathWithQuery).toLowerCase(Locale.ROOT);
+        if (p.endsWith(".js") || p.endsWith(".mjs")) {
+            return "JS";
+        }
+        if (p.endsWith(".css")) {
+            return "CSS";
+        }
+        if (p.endsWith(".map")) {
+            return "MAP";
+        }
+        return "";
+    }
+
+    /** Well-known third-party library bundles that rarely matter for API testing. */
+    static boolean isVendorFile(String pathWithQuery) {
+        String p = pathWithQuery == null ? "" : pathWithQuery.toLowerCase(Locale.ROOT);
+        int q = p.indexOf('?');
+        if (q >= 0) {
+            p = p.substring(0, q);
+        }
+        String file = p.substring(p.lastIndexOf('/') + 1);
+        return p.contains("/node_modules/") || p.contains("/vendor/") || p.contains("/vendors/")
+            || file.startsWith("vendor") || file.startsWith("chunk-vendors") || file.startsWith("polyfill")
+            || file.startsWith("jquery") || file.startsWith("bootstrap") || file.startsWith("react-dom")
+            || file.startsWith("react.") || file.startsWith("vue.") || file.startsWith("angular")
+            || file.startsWith("lodash") || file.startsWith("moment") || file.startsWith("core-js")
+            || file.startsWith("framework-") || file.startsWith("webpack-runtime") || file.contains(".min.js") && file.startsWith("lib");
     }
 
     private static boolean isStaticAsset(String pathWithQuery) {

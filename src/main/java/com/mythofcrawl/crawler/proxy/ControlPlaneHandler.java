@@ -8,6 +8,8 @@ import burp.api.montoya.proxy.http.InterceptedRequest;
 import burp.api.montoya.proxy.http.ProxyRequestHandler;
 import burp.api.montoya.proxy.http.ProxyRequestReceivedAction;
 import burp.api.montoya.proxy.http.ProxyRequestToBeSentAction;
+import com.mythofcrawl.crawler.core.auth.RoleProfile;
+import com.mythofcrawl.crawler.core.auth.RoleStore;
 import com.mythofcrawl.crawler.core.auth.SessionHeaderTracker;
 import com.mythofcrawl.crawler.core.guardrail.ActionGateAuditLog;
 import com.mythofcrawl.crawler.core.guardrail.GuardrailMode;
@@ -58,6 +60,7 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
     private volatile ChangesBatch changesBatch;
     private volatile HeldCaptureSink heldCaptureSink;
     private volatile SessionHeaderTracker sessionTracker;
+    private volatile RoleStore roleStore;
 
     public ControlPlaneHandler(CrawlConfig config, CrawlState state, int localControlPort) {
         this.config = config;
@@ -77,6 +80,22 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
         this.auditLog = auditLog;
         this.localControlToken = localControlToken != null ? localControlToken : "";
         this.uiActionSupplier = uiActionSupplier;
+    }
+
+    /** Source of the active crawl account ("Tài khoản đang crawl") whose identity headers are injected. */
+    public void setRoleStore(RoleStore roleStore) {
+        this.roleStore = roleStore;
+    }
+
+    /** Active crawl account applicable to this branch/endpoint, or null. */
+    RoleProfile activeAccountFor(String branch, String path) {
+        RoleStore rs = this.roleStore;
+        RoleProfile p = rs != null ? rs.getActiveRole() : null;
+        if (p == null) {
+            return null;
+        }
+        boolean scoped = !p.branchPrefixes.isEmpty() || !p.endpointPatterns.isEmpty();
+        return !scoped || p.appliesTo(branch, path) ? p : null;
     }
 
     public void setSessionTracker(SessionHeaderTracker tracker) {
@@ -116,7 +135,6 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
         }
 
         if (svc != null && isTargetOrReplayHost(svc.host())) {
-            observeSessionHeaders(interceptedRequest, svc.host());
             String referer = interceptedRequest.headerValue("Referer");
             if (st == CrawlState.Status.RUNNING
                 && config.isAllowAutoRequests()
@@ -155,14 +173,28 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
                 // Always strip internal correlation header before evaluating or forwarding to target server
                 activeRequest = activeRequest.withRemovedHeader("X-Myth-Ctx");
             }
+            // "Tài khoản đang crawl": inject identity headers/cookies (x-crawl-roles, x-crawl-account...) at Proxy
+            RoleProfile account = isLoopbackHost(svc.host()) ? null
+                : activeAccountFor(ctx.actionPath != null ? ctx.actionPath : "", path != null ? path : "/");
+            if (account != null) {
+                activeRequest = IdentityInjector.apply(activeRequest, account);
+            }
+            observeSessionHeaders(activeRequest, svc.host(), account != null ? account.identityLabel() : "");
             if (policyLedger != null && !isLoopbackHost(svc.host())) {
                 String branchPath = ctx.actionPath != null ? ctx.actionPath : "";
                 String uiAction = uiActionSupplier != null ? uiActionSupplier.get() : "";
                 String reqMethod = interceptedRequest.method() != null
                     ? interceptedRequest.method().toUpperCase() : "GET";
                 String reqPath = path != null ? path : "/";
-                PolicyEvaluator.Decision decision = PolicyEvaluator.evaluate(
-                    policyLedger, branchPath, svc.host(), reqMethod, reqPath, uiAction);
+                boolean oneShot = state.getOneShotAllow().consume(reqMethod, reqPath);
+                PolicyEvaluator.Decision decision = oneShot
+                    ? new PolicyEvaluator.Decision(true, GuardrailMode.NONE, null,
+                        "Cho gửi thật 1 lần (đã dùng vé)", java.util.List.of())
+                    : PolicyEvaluator.evaluate(policyLedger, branchPath, svc.host(), reqMethod, reqPath, uiAction);
+                if (oneShot && auditLog != null) {
+                    auditLog.record(ActionGateAuditLog.Outcome.ALLOW, branchPath, svc.host(), reqMethod, reqPath,
+                        uiAction, null, "Cho gửi thật 1 lần");
+                }
 
                 if (decision.effectiveMode == GuardrailMode.HOLD_AT_PROXY
                     || decision.effectiveMode == GuardrailMode.LOCK_2XX) {
@@ -277,7 +309,7 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
         return ProxyRequestReceivedAction.continueWith(interceptedRequest);
     }
 
-    private void observeSessionHeaders(InterceptedRequest req, String host) {
+    private void observeSessionHeaders(HttpRequest req, String host, String identity) {
         SessionHeaderTracker tracker = this.sessionTracker;
         if (tracker == null || isLoopbackHost(host)) {
             return;
@@ -285,7 +317,7 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
         try {
             for (HttpHeader h : req.headers()) {
                 if (SessionHeaderTracker.isTracked(h.name())) {
-                    tracker.observe(host, h.name(), h.value());
+                    tracker.observe(host, identity, h.name(), h.value());
                 }
             }
         } catch (Exception ignored) {

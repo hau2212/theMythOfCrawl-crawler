@@ -597,6 +597,22 @@
       var u = new URL(rawUrl, location.href);
       if (u.protocol !== "http:" && u.protocol !== "https:") return false;
       var h = (u.hostname || "").toLowerCase();
+      // "Đường dẫn cấm vào": excluded prefixes win over every allow rule
+      var excluded = (stateObj && Array.isArray(stateObj.excludedPaths)) ? stateObj.excludedPaths : [];
+      if (excluded.length > 0) {
+        var exPath = u.pathname || "/";
+        var exFrag = u.hash ? u.hash.slice(1) : "";
+        var exHash = exFrag.indexOf("/") === 0 ? exFrag : (exFrag.indexOf("!/") === 0 ? exFrag.slice(1) : "");
+        for (var exIdx = 0; exIdx < excluded.length; exIdx++) {
+          var exPref = String(excluded[exIdx] || "");
+          if (!exPref) continue;
+          var exWild = exPref.charAt(exPref.length - 1) === "*";
+          if (exWild) exPref = exPref.slice(0, -1);
+          if (pathMatchesPrefixJs(exPath, exPref, exWild) || (exHash && pathMatchesPrefixJs(exHash, exPref, exWild))) {
+            return false;
+          }
+        }
+      }
       var scopeRules = (stateObj && Array.isArray(stateObj.scopeRules)) ? stateObj.scopeRules : [];
       if (scopeRules.length > 0) {
         var rawPath = u.pathname || "/";
@@ -606,7 +622,7 @@
         else if (hashFrag.indexOf("!/") === 0) spaHashPath = hashFrag.slice(1);
         for (var srIdx = 0; srIdx < scopeRules.length; srIdx++) {
           var rule = scopeRules[srIdx];
-          if (!rule || !hostMatchesPatternJs(h, rule.hostPattern)) continue;
+          if (!rule || !hostMatchesPatternJs(h, rule.hostPattern || rule.host)) continue;
           var reqPref = rule.pathPrefix || "/";
           var wild = !!rule.wildcardSuffix;
           if (reqPref === "/" || pathMatchesPrefixJs(rawPath, reqPref, wild)) return true;
@@ -2804,7 +2820,13 @@
           return;
         }
         reportTelemetry("IDLE", 0, 0, true);
-        updateBadge("Chặn crawl: URL ngoài phạm vi cho phép", "#b91c1c");
+        var scopeTxt = [];
+        try {
+          (state.scopeRules || []).forEach(function (r) {
+            scopeTxt.push(String((r && (r.hostPattern || r.host)) || "") + String((r && r.pathPrefix) || ""));
+          });
+        } catch (e) {}
+        updateBadge("Chặn crawl: " + location.href + " ngoài phạm vi [" + scopeTxt.join(", ") + "]", "#b91c1c");
         return;
       }
 

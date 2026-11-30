@@ -53,6 +53,11 @@ public final class CapturedApiEntry {
     public final String holdMode;
 
     private final HttpRequestResponse tempFileStore;
+    /** Crawl account that produced this request ("A / account-a"), "" when no account was active. */
+    private volatile String identityLabel = "";
+    /** Static file kind ("JS", "CSS", "MAP", "HTML") when this entry is a page/file rather than an API, else "". */
+    private volatile String resourceKind = "";
+
     /** Lossless temp-file copy of a held request (no response exists), used for explicit replay. */
     private volatile HttpRequest heldRequestStore;
 
@@ -157,14 +162,49 @@ public final class CapturedApiEntry {
         this.holdMode = holdMode != null ? holdMode.trim() : "";
     }
 
+    public String getIdentityLabel() {
+        return identityLabel;
+    }
+
+    public void setIdentityLabel(String label) {
+        this.identityLabel = label != null ? label.trim() : "";
+    }
+
+    public String getResourceKind() {
+        return resourceKind;
+    }
+
+    public void setResourceKind(String kind) {
+        this.resourceKind = kind != null ? kind.trim() : "";
+    }
+
+    /** True for static files (JS/CSS/source map) kept only so they can be pushed to Logger++. */
+    public boolean isStaticFile() {
+        return !resourceKind.isEmpty() && !"HTML".equals(resourceKind);
+    }
+
     /** True when this request never reached the server during crawl (held/drafted by the Action Guardrail). */
     public boolean isHeld() {
         return !holdMode.isEmpty();
     }
 
-    /** Human status: "HTTP 200" or "GIỮ (HOLD_AT_PROXY)". */
+    /** Human status: "200" or "GIỮ LẠI (giữ ở proxy)". */
     public String statusLabel() {
-        return isHeld() ? ("GIỮ (" + holdMode + ")") : String.valueOf(statusCode);
+        return isHeld() ? ("GIỮ LẠI (" + friendlyHoldMode(holdMode) + ")") : String.valueOf(statusCode);
+    }
+
+    /** Plain-language name of a hold mode. */
+    public static String friendlyHoldMode(String mode) {
+        if (mode == null) {
+            return "";
+        }
+        switch (mode) {
+            case "HOLD_AT_PROXY": return "giữ ở proxy, chưa gửi";
+            case "LOCK_2XX": return "đã khóa sau lần 2xx";
+            case "DROP": return "đã hủy";
+            case "SAVE_DRAFT": return "lưu nháp";
+            default: return mode;
+        }
     }
 
     public boolean hasTempFileBacking() {

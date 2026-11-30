@@ -11,7 +11,10 @@ import burp.api.montoya.http.handler.RequestToBeSentAction;
 import burp.api.montoya.http.handler.ResponseReceivedAction;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
+import com.mythofcrawl.crawler.core.auth.RoleProfile;
+import com.mythofcrawl.crawler.core.auth.RoleStore;
 import com.mythofcrawl.crawler.core.auth.SessionHeaderTracker;
+import com.mythofcrawl.crawler.model.CrossRoleResult;
 import com.mythofcrawl.crawler.model.ActionGroup;
 import com.mythofcrawl.crawler.model.ApiCall;
 import com.mythofcrawl.crawler.model.CapturedApiEntry;
@@ -74,6 +77,7 @@ public final class ExtenderPushManager implements HttpHandler {
     private final AtomicReference<PendingAnnotation> activePushAnnotation = new AtomicReference<>();
     private final ConcurrentHashMap<Integer, PendingAnnotation> activeMessageComments = new ConcurrentHashMap<>();
     private volatile SessionHeaderTracker sessionTracker;
+    private volatile RoleStore roleStore;
 
     public ExtenderPushManager(
         MontoyaApi api,
@@ -85,6 +89,10 @@ public final class ExtenderPushManager implements HttpHandler {
         this.config = config;
         this.onUpdated = onUpdated;
         this.logger = logger;
+    }
+
+    public void setRoleStore(RoleStore roleStore) {
+        this.roleStore = roleStore;
     }
 
     public void setSessionTracker(SessionHeaderTracker tracker) {
@@ -169,6 +177,38 @@ public final class ExtenderPushManager implements HttpHandler {
             }
         }
         return enqueueCalls(chain);
+    }
+
+    /** "Nạp file HTML" / "Nạp file JS-CSS": kind = "HTML", "JS", "CSS", "MAP" or "FILES" (JS+CSS+MAP). */
+    public synchronized int enqueueFiles(List<ActionGroup> groups, String kind) {
+        List<ApiCall> files = new ArrayList<>();
+        if (groups != null) {
+            for (ActionGroup g : groups) {
+                for (ApiCall c : g.getCalls()) {
+                    String k = c.capture.getResourceKind();
+                    boolean match = "FILES".equals(kind) ? c.capture.isStaticFile() : kind.equals(k);
+                    if (match) {
+                        files.add(c);
+                    }
+                }
+            }
+        }
+        return enqueueCalls(files);
+    }
+
+    /** Enqueues every API (not static files) captured by one crawl account ("A / account-a"). */
+    public synchronized int enqueueByIdentity(List<ActionGroup> groups, String identity) {
+        List<ApiCall> out = new ArrayList<>();
+        if (groups != null) {
+            for (ActionGroup g : groups) {
+                for (ApiCall c : g.getCalls()) {
+                    if (!c.capture.isStaticFile() && identity.equals(c.capture.getIdentityLabel())) {
+                        out.add(c);
+                    }
+                }
+            }
+        }
+        return enqueueCalls(out);
     }
 
     /** Enqueues only the actions that were held/dropped/drafted during crawl (never reached the server). */
@@ -321,6 +361,9 @@ public final class ExtenderPushManager implements HttpHandler {
                         req = config.getHeaderFilterProfile()
                             .applyToMontoyaRequest(req, cap.host, cap.fullUrl, true);
                         req = refreshSessionHeaders(req, cap.host, item);
+                        if (config.isStripCacheHeadersOnPush()) {
+                            req = IdentityInjector.stripConditionalHeaders(req);
+                        }
 
                         activePushAnnotation.set(new PendingAnnotation(item.buildBurpComment(), svc.host()));
                         item.setPushedAtText(fmt.format(new Date()));
@@ -396,7 +439,7 @@ public final class ExtenderPushManager implements HttpHandler {
                     current.put(h.name(), h.value());
                 }
             }
-            java.util.Map<String, String> fresh = tracker.computeRefresh(host, current);
+            java.util.Map<String, String> fresh = tracker.computeRefresh(host, item.identityLabel, current);
             HttpRequest out = req;
             for (java.util.Map.Entry<String, String> e : fresh.entrySet()) {
                 out = out.withUpdatedHeader(e.getKey(), e.getValue());
@@ -407,6 +450,114 @@ public final class ExtenderPushManager implements HttpHandler {
             item.setRefreshedHeaders("");
             return req;
         }
+    }
+
+    /**
+     * "Thử quyền chéo": replays APIs captured by one account with another account's identity headers/cookies
+     * and its latest live session (Cookie/Authorization seen while crawling as that account), then judges
+     * whether the second account could see the same data. GET/HEAD only unless {@code allowStateChanging}.
+     * Runs synchronously (call it off the EDT). Requests go through the Extender channel tagged
+     * "[theMythOfCrawl][THỬ QUYỀN]" in the Burp comment so they can be filtered out in Logger++.
+     */
+    public List<CrossRoleResult> runCrossRoleTest(List<ApiCall> calls, RoleProfile target, boolean allowStateChanging,
+                                                  int delayMs, java.util.function.Consumer<CrossRoleResult> onResult) {
+        List<CrossRoleResult> out = new ArrayList<>();
+        if (api == null || calls == null || target == null) {
+            return out;
+        }
+        if (!pushing.compareAndSet(false, true)) {
+            if (logger != null) {
+                logger.accept("Đang đẩy Logger++, hãy chờ xong rồi mới Thử quyền chéo.");
+            }
+            return out;
+        }
+        cancelRequested.set(false);
+        try {
+            String targetId = target.identityLabel();
+            for (ApiCall call : calls) {
+                if (cancelRequested.get()) {
+                    break;
+                }
+                CapturedApiEntry cap = call.capture;
+                if (cap == null || cap.isStaticFile()) {
+                    continue;
+                }
+                String sourceId = cap.getIdentityLabel();
+                if (call.isStateChanging() && !allowStateChanging) {
+                    CrossRoleResult skipped = new CrossRoleResult(call.callUid, call.getApiCode(), call.getApiNameVi(),
+                        cap.method, cap.requestPathWithQuery, sourceId, targetId, cap.statusCode, cap.responseLength,
+                        0, 0, CrossRoleResult.Verdict.SKIPPED);
+                    out.add(skipped);
+                    if (onResult != null) {
+                        onResult.accept(skipped);
+                    }
+                    continue;
+                }
+                CrossRoleResult res;
+                try {
+                    HttpService svc = HttpService.httpService(cap.host, cap.port, cap.https);
+                    HttpRequest req = cap.toMontoyaRequest(svc);
+                    RoleStore rs = this.roleStore;
+                    RoleProfile source = rs != null ? rs.findByIdentityLabel(sourceId) : null;
+                    if (source != null) {
+                        req = IdentityInjector.strip(req, source);
+                    }
+                    req = IdentityInjector.apply(req, target);
+                    SessionHeaderTracker tracker = this.sessionTracker;
+                    if (tracker != null) {
+                        java.util.Map<String, String> current = new java.util.LinkedHashMap<>();
+                        for (burp.api.montoya.http.message.HttpHeader h : req.headers()) {
+                            if (SessionHeaderTracker.isTracked(h.name()) && !current.containsKey(h.name())
+                                && !target.headers.containsKey(h.name())) {
+                                current.put(h.name(), h.value());
+                            }
+                        }
+                        for (java.util.Map.Entry<String, String> e
+                            : tracker.computeRefresh(cap.host, targetId, current).entrySet()) {
+                            req = req.withUpdatedHeader(e.getKey(), e.getValue());
+                        }
+                    }
+                    req = IdentityInjector.stripConditionalHeaders(req);
+                    String comment = "[theMythOfCrawl][THỬ QUYỀN] " + sourceId + " -> " + targetId + " | "
+                        + call.getApiCode() + " " + call.getOperationId() + " | UI: " + call.groupPath;
+                    activePushAnnotation.set(new PendingAnnotation(comment, svc.host()));
+                    HttpRequestResponse rr;
+                    try {
+                        rr = api.http().sendRequest(req, cap.getHttpMode());
+                    } finally {
+                        activePushAnnotation.set(null);
+                    }
+                    int st = rr != null && rr.hasResponse() ? rr.response().statusCode() : 0;
+                    int len = rr != null && rr.hasResponse() ? rr.response().body().length() : 0;
+                    int srcLen = cap.responseLength;
+                    res = new CrossRoleResult(call.callUid, call.getApiCode(), call.getApiNameVi(), cap.method,
+                        cap.requestPathWithQuery, sourceId, targetId, cap.statusCode, srcLen, st, len,
+                        CrossRoleResult.judge(cap.isHeld() ? 0 : cap.statusCode, srcLen, st, len));
+                } catch (Exception ex) {
+                    activePushAnnotation.set(null);
+                    res = new CrossRoleResult(call.callUid, call.getApiCode(), call.getApiNameVi(), cap.method,
+                        cap.requestPathWithQuery, sourceId, targetId, cap.statusCode, cap.responseLength, 0, 0,
+                        CrossRoleResult.Verdict.FAILED);
+                }
+                out.add(res);
+                if (onResult != null) {
+                    onResult.accept(res);
+                }
+                if (delayMs > 0) {
+                    try {
+                        Thread.sleep(Math.min(10000, delayMs));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        } finally {
+            activePushAnnotation.set(null);
+            pushing.set(false);
+            pruneOldPending();
+        }
+        return out;
     }
 
     private void notifyUi() {
