@@ -270,7 +270,9 @@ public final class CrawlSessionController {
 
     public void exportReportAsync(Component parent, String fmt) {
         String ext = "tmoc".equals(fmt) ? "json" : fmt;
-        String defaultName = "tmoc".equals(fmt) ? "theMythOfCrawl_targets.json" : ("mythofcrawl_report." + ext);
+        String defaultName = "tmoc".equals(fmt) ? "theMythOfCrawl_targets.json"
+            : ("xlsx".equals(fmt) ? ("API_Inventory_" + new java.text.SimpleDateFormat("yyyyMMdd_HHmm").format(new java.util.Date()) + ".xlsx")
+            : ("mythofcrawl_report." + ext));
         JFileChooser fc = new JFileChooser(lastDirectory);
         fc.setSelectedFile(new File(defaultName));
         if (fc.showSaveDialog(parent) != JFileChooser.APPROVE_OPTION) {
@@ -286,7 +288,9 @@ public final class CrawlSessionController {
         new SwingWorker<Void, Void>() {
             @Override
             protected Void doInBackground() throws Exception {
-                if ("csv".equals(fmt)) {
+                if ("xlsx".equals(fmt)) {
+                    com.mythofcrawl.crawler.excel.ApiInventoryExporter.export(out, store, snapMatcher);
+                } else if ("csv".equals(fmt)) {
                     ReportExporter.exportCsv(out, snapMatcher, extras, store, state);
                 } else if ("json".equals(fmt)) {
                     ReportExporter.exportJson(out, snapMatcher, extras, store, state);

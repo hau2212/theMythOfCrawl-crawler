@@ -1,6 +1,8 @@
 package com.mythofcrawl.crawler.model;
 
 import burp.api.montoya.core.HighlightColor;
+import com.mythofcrawl.crawler.core.naming.ApiCatalog;
+import com.mythofcrawl.crawler.core.naming.ApiNamer;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -41,6 +43,17 @@ public final class ApiCall {
     private volatile ReviewStatus reviewStatus = ReviewStatus.UNREVIEWED;
     private volatile String userComment = "";
     private volatile Runnable onMutated;
+
+    // Inventory identity (assigned by ApiCatalog right after recording)
+    private volatile String apiCode = "";
+    private volatile String operationId = "";
+    private volatile String apiNameVi = "";
+    private volatile String semanticTemplate = "";
+    private volatile ApiNamer.Category category = ApiNamer.Category.OTHER;
+    // Causal chain inside the action group: the state-changing call that preceded (and likely caused) this one
+    private volatile long causedByCallUid = 0L;
+    private volatile String causedByLabel = "";
+    private volatile int orderInGroup = 0;
 
     public ApiCall(
         int groupId,
@@ -121,6 +134,90 @@ public final class ApiCall {
         this.actionTrail = (actionTrail != null && !actionTrail.isEmpty())
             ? Collections.unmodifiableList(new ArrayList<>(actionTrail))
             : Collections.emptyList();
+    }
+
+    void applyCatalogEntry(ApiCatalog.Entry e) {
+        if (e == null) {
+            return;
+        }
+        this.apiCode = e.code;
+        this.operationId = e.operationId;
+        this.apiNameVi = e.nameVi;
+        this.semanticTemplate = e.template;
+        this.category = e.category != null ? e.category : ApiNamer.Category.OTHER;
+    }
+
+    void setCausedBy(ApiCall parent) {
+        if (parent == null) {
+            return;
+        }
+        this.causedByCallUid = parent.callUid;
+        this.causedByLabel = parent.apiCode.isEmpty()
+            ? (parent.capture.method + " " + parent.capture.requestPathWithQuery)
+            : (parent.apiCode + " " + parent.operationId);
+    }
+
+    void setOrderInGroup(int order) {
+        this.orderInGroup = order;
+    }
+
+    /** Stable inventory code such as "A0007" (empty only for legacy/unit-test calls). */
+    public String getApiCode() {
+        return apiCode;
+    }
+
+    /** camelCase operationId such as "createOrder". */
+    public String getOperationId() {
+        return operationId;
+    }
+
+    /** Vietnamese human name such as "Tạo mới orders". */
+    public String getApiNameVi() {
+        return apiNameVi;
+    }
+
+    /** Endpoint template with semantic placeholders, e.g. "/api/orders/{orderId}". */
+    public String getSemanticTemplate() {
+        return semanticTemplate.isEmpty() && capture != null ? capture.requestPathWithQuery : semanticTemplate;
+    }
+
+    public ApiNamer.Category getCategory() {
+        return category;
+    }
+
+    /** True for POST/PUT/PATCH/DELETE & semantic mutations: should be reviewed before (re)sending. */
+    public boolean isStateChanging() {
+        if (category.stateChanging) {
+            return true;
+        }
+        String m = capture != null && capture.method != null ? capture.method.toUpperCase() : "GET";
+        return !(m.equals("GET") || m.equals("HEAD") || m.equals("OPTIONS"));
+    }
+
+    public boolean isHeld() {
+        return capture != null && capture.isHeld();
+    }
+
+    public long getCausedByCallUid() {
+        return causedByCallUid;
+    }
+
+    /** "A0003 createOrder" of the action this call followed (cascade), or "". */
+    public String getCausedByLabel() {
+        return causedByLabel;
+    }
+
+    /** 1-based chronological order of this call inside its action group. */
+    public int getOrderInGroup() {
+        return orderInGroup > 0 ? orderInGroup : index;
+    }
+
+    /** "A0007 createOrder - Tạo mới orders" (falls back to method + path). */
+    public String inventoryLabel() {
+        if (apiCode.isEmpty()) {
+            return capture.method + " " + capture.requestPathWithQuery;
+        }
+        return apiCode + " " + operationId + " - " + apiNameVi;
     }
 
     public List<ActionStep> getRawActionTrail() {

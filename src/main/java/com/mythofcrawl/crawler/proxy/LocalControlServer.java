@@ -293,7 +293,21 @@ public final class LocalControlServer {
         if ("/__myth_crawl/virtual_hold".equals(path)) {
             String reason = extractQueryParam(query, "reason");
             String endpoint = extractQueryParam(query, "endpoint");
-            byte[] json = HttpEncodingGuard.buildVirtual200OkResponseBytes(reason, endpoint);
+            String heldMethod = extractQueryParam(query, "method").toUpperCase(Locale.ROOT);
+            Map<String, Object> echo = null;
+            String trimmedBody = bodyStr != null ? bodyStr.trim() : "";
+            if (config.isSmartVirtualEcho() && trimmedBody.startsWith("{") && trimmedBody.length() <= 65536) {
+                try {
+                    echo = MiniJson.parseObject(trimmedBody);
+                } catch (Exception ignored) {
+                    echo = null;
+                }
+            }
+            String liveId = null;
+            if (config.isSmartVirtualEcho() && "POST".equals(heldMethod) && liveIdPool != null && !endpoint.isEmpty()) {
+                liveId = liveIdPool.getLatestId(com.mythofcrawl.crawler.core.guardrail.LiveIdPool.inferResourceFromPath(endpoint));
+            }
+            byte[] json = HttpEncodingGuard.buildVirtual200OkResponseBytes(reason, endpoint, echo, liveId);
             writeResponseWithHeaders(
                 out,
                 200,
@@ -326,6 +340,7 @@ public final class LocalControlServer {
             resp.put("pendingInterceptCount", pendingIntercept);
             resp.put("autoFillForms", config.isAutoFillForms());
             resp.put("deepCrawlMode", config.isDeepCrawlMode());
+            resp.put("cascadeSettleMs", config.getCascadeSettleMs());
             resp.put("bypassServiceWorker", config.isBypassServiceWorker());
             resp.put("dangerGuardEnabled", config.isDangerGuardEnabled());
             resp.put("dangerKeywords", config.getDangerKeywordsList());

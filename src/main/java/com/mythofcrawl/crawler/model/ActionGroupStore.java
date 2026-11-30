@@ -1,6 +1,7 @@
 package com.mythofcrawl.crawler.model;
 
 import burp.api.montoya.core.HighlightColor;
+import com.mythofcrawl.crawler.core.naming.ApiCatalog;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,6 +30,8 @@ public final class ActionGroupStore {
     private static final int MAX_GROUPS = 8000;
     private static final int MAX_CALLS_PER_GROUP = 500;
     private static final int MAX_NOTES = 30000;
+    /** Calls captured within this window after a state-changing call of the same group are its cascade. */
+    static final long CASCADE_WINDOW_MS = 20_000L;
 
     private static final class EndpointStats {
         final Set<String> firstParams;
@@ -58,6 +61,12 @@ public final class ActionGroupStore {
     private final int[] severityCounts = new int[AuditNote.Severity.values().length];
     private int overflowNoteCount = 0;
     private int droppedCallCount = 0;
+    /** Session API inventory: stable codes (A0001...), operationIds, Vietnamese names, JS static hints. */
+    private final ApiCatalog catalog = new ApiCatalog();
+
+    public ApiCatalog getCatalog() {
+        return catalog;
+    }
 
     public long version() {
         return version.get();
@@ -189,6 +198,8 @@ public final class ActionGroupStore {
             ApiCall exactDup = group.findDuplicateCall(endpointKey, sig, cap.statusCode);
             if (exactDup != null) {
                 exactDup.incrementHits();
+                catalog.observe(cap.method, cap.host, cap.requestPathWithQuery, graphqlOp, cap.requestContentType,
+                    mimeType, cap.isHeld(), cap.statusCode, group.actionPath, cap.fullUrl, group.pageUrl, cap.paramKeys);
                 version.incrementAndGet();
                 return exactDup;
             }
@@ -204,19 +215,52 @@ public final class ActionGroupStore {
                 uid, epoch, group.id, group.actionPath, group.callCount() + 1, cap,
                 endpointKey, graphqlOp, excelStt, excelPath, mimeType, version::incrementAndGet,
                 group.getActionTrail());
+            ApiCatalog.Entry inv = catalog.observe(cap.method, cap.host, cap.requestPathWithQuery, graphqlOp,
+                cap.requestContentType, mimeType, cap.isHeld(), cap.statusCode, group.actionPath, cap.fullUrl,
+                group.pageUrl, cap.paramKeys);
+            call.applyCatalogEntry(inv);
+            // Causal chain: the most recent state-changing call already in this action group is the trigger
+            ApiCall trigger = null;
+            for (ApiCall prior : group.getCalls()) {
+                long gap = cap.capturedAtMillis - prior.capture.capturedAtMillis;
+                if (prior.isStateChanging() && gap >= 0 && gap <= CASCADE_WINDOW_MS) {
+                    trigger = prior;
+                }
+            }
             group.addCall(call);
+            call.setOrderInGroup(group.callCount());
             byCallUid.put(uid, call);
             totalCalls++;
+            if (trigger != null && trigger != call) {
+                call.setCausedBy(trigger);
+                if (!call.isStateChanging()) {
+                    addNote(call, AuditNote.Severity.INFO, AuditNote.Type.CASCADE,
+                        "Gọi sau action " + trigger.inventoryLabel() + " (đẩy kèm theo chuỗi để có trạng thái đúng)");
+                }
+            }
 
             EndpointStats es = endpoints.get(endpointKey);
             int status = cap.statusCode;
+            if (cap.isHeld()) {
+                addNote(call, AuditNote.Severity.INFO, AuditNote.Type.HELD_ACTION,
+                    "Đã giữ tại Proxy (" + cap.holdMode + "), server chưa nhận request này."
+                        + " Duyệt rồi đẩy qua Logger++ để gửi thật và lấy HTTP status thật.");
+                if (es == null) {
+                    es = new EndpointStats(cap.paramKeys, group.actionPath);
+                    endpoints.put(endpointKey, es);
+                }
+                es.groupIds.add(group.id);
+                es.paramSigToGroupPath.putIfAbsent(sig, group.actionPath);
+                version.incrementAndGet();
+                return call;
+            }
 
             if (sameEndpointInGroup != null) {
                 Set<String> prev = sameEndpointInGroup.capture.paramKeys;
                 if (!sameEndpointInGroup.paramSig.equals(sig)) {
                     addNote(call, AuditNote.Severity.WARN, AuditNote.Type.PARAM_DIFF,
                         "Cùng nhóm, khác tham số so với API #" + sameEndpointInGroup.index + describeDiff(cap.paramKeys, prev));
-                } else if (sameEndpointInGroup.capture.statusCode != status) {
+                } else if (!sameEndpointInGroup.isHeld() && sameEndpointInGroup.capture.statusCode != status) {
                     addNote(call, AuditNote.Severity.WARN, AuditNote.Type.STATUS_DIFF,
                         "Cùng nhóm, HTTP " + status + " khác API #" + sameEndpointInGroup.index
                             + " (HTTP " + sameEndpointInGroup.capture.statusCode + ")");
@@ -226,7 +270,7 @@ public final class ActionGroupStore {
                     addNote(call, AuditNote.Severity.WARN, AuditNote.Type.PARAM_DIFF,
                         "Khác tham số so với lần đầu ở '" + es.firstGroupPath + "'" + describeDiff(cap.paramKeys, es.firstParams));
                 }
-                if (!es.statuses.contains(status)) {
+                if (!es.statuses.isEmpty() && !es.statuses.contains(status)) {
                     addNote(call, AuditNote.Severity.WARN, AuditNote.Type.STATUS_DIFF,
                         "HTTP " + status + " khác các lần trước " + es.statuses + " (lần đầu ở '" + es.firstGroupPath + "')");
                 }

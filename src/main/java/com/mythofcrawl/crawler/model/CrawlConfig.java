@@ -64,6 +64,12 @@ public final class CrawlConfig {
     private volatile String dangerKeywordsCsv = DEFAULT_DANGER_KEYWORDS;
     private volatile boolean autoFillForms = true;
     private volatile boolean deepCrawlMode = true;
+    /** Virtual 200 for held actions echoes request JSON + a live ID so SPA follow-up (cascade) APIs still fire. */
+    private volatile boolean smartVirtualEcho = true;
+    /** Max extra wait (ms) after an action that sent a state-changing request, to catch cascade APIs. */
+    private volatile int cascadeSettleMs = 8000;
+    /** On explicit Logger++ push, refresh Cookie/Authorization/CSRF headers from the latest live traffic. */
+    private volatile boolean refreshAuthOnPush = true;
     private volatile boolean relaxCspWhileCrawling = true;
     private volatile boolean captureJsEndpoints = true;
     private volatile boolean bypassServiceWorker = true;
@@ -536,6 +542,30 @@ public final class CrawlConfig {
         this.autoFillForms = autoFillForms;
     }
 
+    public boolean isSmartVirtualEcho() {
+        return smartVirtualEcho;
+    }
+
+    public void setSmartVirtualEcho(boolean smartVirtualEcho) {
+        this.smartVirtualEcho = smartVirtualEcho;
+    }
+
+    public int getCascadeSettleMs() {
+        return cascadeSettleMs;
+    }
+
+    public void setCascadeSettleMs(int cascadeSettleMs) {
+        this.cascadeSettleMs = Math.max(0, Math.min(30000, cascadeSettleMs));
+    }
+
+    public boolean isRefreshAuthOnPush() {
+        return refreshAuthOnPush;
+    }
+
+    public void setRefreshAuthOnPush(boolean refreshAuthOnPush) {
+        this.refreshAuthOnPush = refreshAuthOnPush;
+    }
+
     public boolean isDeepCrawlMode() {
         return deepCrawlMode;
     }
@@ -623,6 +653,9 @@ public final class CrawlConfig {
         m.put("dangerKeywordsCsv", dangerKeywordsCsv);
         m.put("autoFillForms", autoFillForms);
         m.put("deepCrawlMode", deepCrawlMode);
+        m.put("smartVirtualEcho", smartVirtualEcho);
+        m.put("cascadeSettleMs", cascadeSettleMs);
+        m.put("refreshAuthOnPush", refreshAuthOnPush);
         m.put("relaxCspWhileCrawling", relaxCspWhileCrawling);
         m.put("captureJsEndpoints", captureJsEndpoints);
         m.put("bypassServiceWorker", bypassServiceWorker);
@@ -665,6 +698,9 @@ public final class CrawlConfig {
             if (m.containsKey("dangerKeywordsCsv")) setDangerKeywordsCsv(MiniJson.asString(m, "dangerKeywordsCsv", DEFAULT_DANGER_KEYWORDS));
             autoFillForms = MiniJson.asBoolean(m, "autoFillForms", autoFillForms);
             deepCrawlMode = MiniJson.asBoolean(m, "deepCrawlMode", deepCrawlMode);
+            smartVirtualEcho = MiniJson.asBoolean(m, "smartVirtualEcho", smartVirtualEcho);
+            setCascadeSettleMs(asInt(m.get("cascadeSettleMs"), cascadeSettleMs));
+            refreshAuthOnPush = MiniJson.asBoolean(m, "refreshAuthOnPush", refreshAuthOnPush);
             relaxCspWhileCrawling = MiniJson.asBoolean(m, "relaxCspWhileCrawling", relaxCspWhileCrawling);
             captureJsEndpoints = MiniJson.asBoolean(m, "captureJsEndpoints", captureJsEndpoints);
             bypassServiceWorker = MiniJson.asBoolean(m, "bypassServiceWorker", bypassServiceWorker);

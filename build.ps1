@@ -66,6 +66,12 @@ if ($TestSources.Count -gt 0) {
         if ($LASTEXITCODE -ne 0) {
             throw "BlueprintGuardTests failed with exit code $LASTEXITCODE"
         }
+
+        Write-Host "Running InventoryUpgradeTests..."
+        & $Java "-Djava.awt.headless=true" -cp $RunCp com.mythofcrawl.crawler.InventoryUpgradeTests
+        if ($LASTEXITCODE -ne 0) {
+            throw "InventoryUpgradeTests failed with exit code $LASTEXITCODE"
+        }
     } finally {
         Pop-Location
     }

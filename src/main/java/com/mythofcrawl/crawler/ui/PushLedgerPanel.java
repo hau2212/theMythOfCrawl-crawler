@@ -167,7 +167,7 @@ public final class PushLedgerPanel extends JPanel {
         buildTablePane();
         this.colMgr = new TableSelectionPreserver.ColumnManager(
             tblPush, "pushLedger", config, onPersistConfig,
-            new int[]{46, 42, 88, 92, 240, 66, 220, 62, 66, 68, 170}, 2, 7);
+            new int[]{46, 42, 88, 92, 240, 66, 220, 62, 66, 68, 170, 64, 220, 130, 110}, 2, 7, 14);
         centerCards.add(spPush, "TABLE");
         centerCards.add(emptyState, "EMPTY");
         add(centerCards, BorderLayout.CENTER);
@@ -221,6 +221,8 @@ public final class PushLedgerPanel extends JPanel {
         JPopupMenu menu = new JPopupMenu();
         JMenuItem miAddGrp = new JMenuItem("Nạp Nhóm đang chọn từ HTTP History");
         JMenuItem miAddAll = new JMenuItem("Nạp toàn bộ API đã bắt");
+        JMenuItem miAddChains = new JMenuItem("Nạp Action + chuỗi API hệ quả (đúng thứ tự)");
+        JMenuItem miAddHeld = new JMenuItem("Nạp chỉ Action bị giữ lúc crawl (chưa gửi server)");
         JMenuItem miSelAll = new JMenuItem("Chọn tất cả");
         JMenuItem miDeselAll = new JMenuItem("Bỏ chọn tất cả");
         JMenuItem miRequeue = new JMenuItem("Đặt lại 'Chờ đẩy' cho dòng đã chọn");
@@ -256,6 +258,24 @@ public final class PushLedgerPanel extends JPanel {
                 refreshView();
             }
         });
+        miAddChains.addActionListener(e -> {
+            int added = pushManager.enqueueActionChains(groupStore.snapshotGroups());
+            if (logger != null) {
+                logger.accept("Đã nạp " + added + " API (Action + chuỗi hệ quả, theo thứ tự thời gian) vào hàng chờ đẩy.");
+            }
+            if (added == 0) {
+                refreshView();
+            }
+        });
+        miAddHeld.addActionListener(e -> {
+            int added = pushManager.enqueueHeldActions(groupStore.snapshotGroups());
+            if (logger != null) {
+                logger.accept("Đã nạp " + added + " Action bị giữ lúc crawl. Hãy duyệt kỹ trước khi bấm Đẩy (sẽ gửi THẬT tới server).");
+            }
+            if (added == 0) {
+                refreshView();
+            }
+        });
         miSelAll.addActionListener(e -> pushManager.selectAll(true));
         miDeselAll.addActionListener(e -> pushManager.selectAll(false));
         miRequeue.addActionListener(e -> pushManager.requeueSelected());
@@ -264,6 +284,8 @@ public final class PushLedgerPanel extends JPanel {
 
         menu.add(miAddGrp);
         menu.add(miAddAll);
+        menu.add(miAddChains);
+        menu.add(miAddHeld);
         menu.addSeparator();
         menu.add(miSelAll);
         menu.add(miDeselAll);
@@ -532,7 +554,8 @@ public final class PushLedgerPanel extends JPanel {
     private final class PushLedgerModel extends AbstractTableModel {
         private final String[] COLS = {
             "Chọn", "#", "Giờ Đẩy", "Trạng thái", "Tên Nhóm (Action Path)", "Method",
-            "Endpoint / Path", "Excel", "HTTP Gốc", "HTTP Đẩy", "NOTE"
+            "Endpoint / Path", "Excel", "HTTP Gốc", "HTTP Đẩy", "NOTE",
+            "Mã API", "Tên API (operationId)", "Kết quả", "Làm mới phiên"
         };
         private List<ExtenderPushEntry> rows = new ArrayList<>();
         private int totalSourceCount = 0;
@@ -560,7 +583,8 @@ public final class PushLedgerPanel extends JPanel {
                     int st = en.getPushedHttpStatus() > 0 ? en.getPushedHttpStatus() : en.originalStatus;
                     boolean hit = criteria.matches(
                         en.method, st, "", 0, !en.notesSummary.isEmpty(), !en.excelStt.isEmpty(), false,
-                        en.groupPath, en.endpoint, en.method, en.getStatus().label, en.notesSummary, en.getErrorText());
+                        en.groupPath, en.endpoint, en.method, en.getStatus().label, en.notesSummary, en.getErrorText(),
+                        en.apiCode, en.operationId, en.apiNameVi, en.verdict());
                     if (!hit) {
                         continue;
                     }
@@ -622,6 +646,11 @@ public final class PushLedgerPanel extends JPanel {
                 case 8: return Integer.valueOf(e.originalStatus);
                 case 9: return Integer.valueOf(e.getPushedHttpStatus());
                 case 10: return !e.getErrorText().isEmpty() ? e.getErrorText() : e.notesSummary;
+                case 11: return e.apiCode.isEmpty() ? "-" : e.apiCode;
+                case 12: return (e.held ? "[GIỮ] " : "") + (e.operationId.isEmpty() ? "" : e.operationId + " - ")
+                    + e.apiNameVi + (e.causedByLabel.isEmpty() ? "" : "  (sau " + e.causedByLabel + ")");
+                case 13: return e.verdict();
+                case 14: return e.getRefreshedHeaders().isEmpty() ? "-" : e.getRefreshedHeaders();
                 default: return "";
             }
         }
