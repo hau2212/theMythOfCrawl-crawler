@@ -42,20 +42,32 @@ public final class SessionHeaderTracker {
 
     /** Records one observed header value (ignored when not session-bearing or blank). */
     public void observe(String host, String headerName, String value) {
+        observe(host, "", headerName, value);
+    }
+
+    /**
+     * Records a value for one crawl identity ("A / account-a"), so a later push or cross-account test
+     * never mixes account A's session into account B's request.
+     */
+    public void observe(String host, String identity, String headerName, String value) {
         if (host == null || host.isEmpty() || !isTracked(headerName) || value == null || value.trim().isEmpty()) {
             return;
         }
-        latest.put(key(host, headerName), new Seen(value.trim(), System.currentTimeMillis()));
+        latest.put(key(host, identity, headerName), new Seen(value.trim(), System.currentTimeMillis()));
     }
 
     /** Latest live value for this host/header, or null. */
     public String latest(String host, String headerName) {
-        Seen s = host == null || headerName == null ? null : latest.get(key(host, headerName));
+        return latest(host, "", headerName);
+    }
+
+    public String latest(String host, String identity, String headerName) {
+        Seen s = host == null || headerName == null ? null : latest.get(key(host, identity, headerName));
         return s != null ? s.value : null;
     }
 
     public long latestAtMs(String host, String headerName) {
-        Seen s = host == null || headerName == null ? null : latest.get(key(host, headerName));
+        Seen s = host == null || headerName == null ? null : latest.get(key(host, "", headerName));
         return s != null ? s.atMs : 0L;
     }
 
@@ -67,6 +79,11 @@ public final class SessionHeaderTracker {
      * @return ordered map headerName(as captured) -> fresh value, only for values that differ
      */
     public Map<String, String> computeRefresh(String host, Map<String, String> currentHeaders) {
+        return computeRefresh(host, "", currentHeaders);
+    }
+
+    /** Same as {@link #computeRefresh(String, Map)} but only uses values seen for the given crawl identity. */
+    public Map<String, String> computeRefresh(String host, String identity, Map<String, String> currentHeaders) {
         Map<String, String> out = new LinkedHashMap<>();
         if (currentHeaders == null || host == null) {
             return out;
@@ -75,7 +92,7 @@ public final class SessionHeaderTracker {
             if (!isTracked(e.getKey())) {
                 continue;
             }
-            String fresh = latest(host, e.getKey());
+            String fresh = latest(host, identity, e.getKey());
             if (fresh != null && !fresh.equals(e.getValue() != null ? e.getValue().trim() : "")) {
                 out.put(e.getKey(), fresh);
             }
@@ -98,7 +115,8 @@ public final class SessionHeaderTracker {
         latest.clear();
     }
 
-    private static String key(String host, String headerName) {
-        return host.trim().toLowerCase(Locale.ROOT) + "\n" + headerName.trim().toLowerCase(Locale.ROOT);
+    private static String key(String host, String identity, String headerName) {
+        return host.trim().toLowerCase(Locale.ROOT) + "\n" + (identity != null ? identity.trim() : "")
+            + "\n" + headerName.trim().toLowerCase(Locale.ROOT);
     }
 }

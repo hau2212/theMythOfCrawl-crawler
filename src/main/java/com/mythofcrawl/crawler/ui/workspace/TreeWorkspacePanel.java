@@ -596,6 +596,7 @@ public final class TreeWorkspacePanel extends JPanel {
             tblApis.getColumnModel().getColumn(5).setPreferredWidth(85);
             tblApis.getColumnModel().getColumn(6).setPreferredWidth(56);
             tblApis.getColumnModel().getColumn(7).setPreferredWidth(200);
+            tblApis.getColumnModel().getColumn(8).setPreferredWidth(90);
         }
 
         tblApis.getSelectionModel().addListSelectionListener(e -> {
@@ -620,7 +621,151 @@ public final class TreeWorkspacePanel extends JPanel {
                     inlineDock.setExpanded(true);
                 }
             }
+
+            private void maybePopup(MouseEvent e) {
+                if (!e.isPopupTrigger()) {
+                    return;
+                }
+                int row = tblApis.rowAtPoint(e.getPoint());
+                if (row >= 0) {
+                    tblApis.setRowSelectionInterval(row, row);
+                }
+                ApiCall call = resolveSelectedApiCall();
+                if (call != null) {
+                    buildApiRowPopup(call).show(tblApis, e.getX(), e.getY());
+                }
+            }
+
+            @Override public void mousePressed(MouseEvent e) { maybePopup(e); }
+            @Override public void mouseReleased(MouseEvent e) { maybePopup(e); }
         });
+    }
+
+    /** Right-click menu of one API row: unlock once, fake-answer templates, merge a path segment. */
+    private JPopupMenu buildApiRowPopup(ApiCall call) {
+        JPopupMenu menu = new JPopupMenu();
+        String method = call.capture.method;
+        String path = call.capture.requestPathWithQuery;
+        String tpl = call.getSemanticTemplate();
+
+        JMenuItem miOnce = new JMenuItem("Cho gửi thật 1 lần (lần thao tác tới với API này)");
+        miOnce.addActionListener(e -> {
+            state.getOneShotAllow().allowOnce(method, path);
+            if (toast != null) {
+                toast.showInfo("Cho gửi thật 1 lần", method + " " + tpl + " (hiệu lực 15 phút)");
+            }
+        });
+
+        JMenuItem miMockFromThis = new JMenuItem("Dùng phản hồi này làm mẫu trả lời giả");
+        boolean hasRealResponse = !call.isHeld() && call.capture.statusCode >= 200 && call.capture.statusCode < 300;
+        miMockFromThis.setEnabled(hasRealResponse);
+        miMockFromThis.addActionListener(e -> {
+            String[] decoded = com.mythofcrawl.crawler.proxy.LocalControlServer.decodeResponseBody(call.capture.responseBytes);
+            if (decoded == null) {
+                javax.swing.JOptionPane.showMessageDialog(this, "Không đọc được nội dung phản hồi (nén br/zstd hoặc quá lớn).",
+                    "Không tạo được mẫu", javax.swing.JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+            state.getMockResponses().put(new com.mythofcrawl.crawler.core.guardrail.MockResponseStore.Mock(
+                method, tpl, call.capture.statusCode, decoded[0], decoded[1], "tu phan hoi " + call.getApiCode()));
+            persistQuietly();
+            if (toast != null) {
+                toast.showSuccess("Đã lưu mẫu trả lời giả", method + " " + tpl);
+            }
+        });
+
+        JMenuItem miEditMock = new JMenuItem("Sửa / xóa mẫu trả lời giả cho API này...");
+        miEditMock.addActionListener(e -> editMockFor(method, tpl));
+
+        JMenuItem miMerge = new JMenuItem("Gộp một đoạn path thành {tham số}...");
+        miMerge.addActionListener(e -> promptMergeSegment(call));
+
+        menu.add(miOnce);
+        menu.addSeparator();
+        menu.add(miMockFromThis);
+        menu.add(miEditMock);
+        menu.addSeparator();
+        menu.add(miMerge);
+        return menu;
+    }
+
+    private void editMockFor(String method, String tpl) {
+        com.mythofcrawl.crawler.core.guardrail.MockResponseStore.Mock existing = state.getMockResponses().find(method, tpl);
+        javax.swing.JTextArea body = new javax.swing.JTextArea(existing != null ? existing.body : "{\n  \"success\": true,\n  \"id\": 1\n}", 14, 60);
+        body.setFont(FontManager.monoRegular());
+        JTextField status = new JTextField(existing != null ? String.valueOf(existing.status) : "200", 5);
+        JTextField ctype = new JTextField(existing != null ? existing.contentType : "application/json; charset=utf-8", 28);
+        JPanel top = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 2));
+        top.add(new JLabel("HTTP status:"));
+        top.add(status);
+        top.add(new JLabel("Content-Type:"));
+        top.add(ctype);
+        JPanel panel = new JPanel(new BorderLayout(4, 4));
+        panel.add(new JLabel("Khi API " + method + " " + tpl + " bị giữ lại, trình duyệt sẽ nhận nội dung này:"), BorderLayout.NORTH);
+        panel.add(new JScrollPane(body), BorderLayout.CENTER);
+        panel.add(top, BorderLayout.SOUTH);
+        Object[] options = {"Lưu mẫu", "Xóa mẫu", "Hủy"};
+        int choice = javax.swing.JOptionPane.showOptionDialog(this, panel, "Mẫu trả lời giả",
+            javax.swing.JOptionPane.DEFAULT_OPTION, javax.swing.JOptionPane.PLAIN_MESSAGE, null, options, options[0]);
+        if (choice == 0) {
+            int st;
+            try {
+                st = Integer.parseInt(status.getText().trim());
+            } catch (NumberFormatException ex) {
+                st = 200;
+            }
+            state.getMockResponses().put(new com.mythofcrawl.crawler.core.guardrail.MockResponseStore.Mock(
+                method, tpl, st, ctype.getText(), body.getText(), "nhap tay"));
+            persistQuietly();
+        } else if (choice == 1) {
+            state.getMockResponses().remove(method, tpl);
+            persistQuietly();
+        }
+    }
+
+    private void promptMergeSegment(ApiCall call) {
+        String tpl = call.getSemanticTemplate();
+        int q = tpl.indexOf('?');
+        String pathOnly = q >= 0 ? tpl.substring(0, q) : tpl;
+        java.util.List<String> segs = new java.util.ArrayList<>();
+        for (String sg : pathOnly.split("/")) {
+            if (!sg.isEmpty()) {
+                segs.add(sg);
+            }
+        }
+        java.util.List<String> choices = new java.util.ArrayList<>();
+        for (int i = 0; i < segs.size(); i++) {
+            if (!segs.get(i).startsWith("{")) {
+                choices.add((i + 1) + ". " + segs.get(i));
+            }
+        }
+        if (choices.isEmpty()) {
+            return;
+        }
+        Object pick = javax.swing.JOptionPane.showInputDialog(this,
+            "Chọn đoạn path là giá trị thay đổi (ID, mã, chuỗi ngẫu nhiên) để gộp các API giống nhau thành 1:\n" + pathOnly,
+            "Gộp đoạn path thành {tham số}", javax.swing.JOptionPane.QUESTION_MESSAGE, null,
+            choices.toArray(), choices.get(choices.size() - 1));
+        if (pick == null) {
+            return;
+        }
+        int idx = Integer.parseInt(String.valueOf(pick).substring(0, String.valueOf(pick).indexOf('.'))) - 1;
+        int merged = state.getActionGroups().getCatalog().mergeSegment("*", call.capture.host, pathOnly, idx);
+        state.getActionGroups().refreshInventoryLabels();
+        rebuildTree();
+        refreshTableRows();
+        if (toast != null) {
+            toast.showSuccess("Đã gộp", merged > 0 ? ("Gộp " + merged + " API vào 1 mã") : "Các API sau này sẽ tự gộp");
+        }
+    }
+
+    private void persistQuietly() {
+        if (onPersistConfig != null) {
+            try {
+                onPersistConfig.run();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private void configureTree() {
@@ -926,7 +1071,7 @@ public final class TreeWorkspacePanel extends JPanel {
                     new ThemedTree.NodeWrapper(
                         ThemedTree.NodeKind.GHOSTS,
                         "gaps-root",
-                        "API trong JS chưa được gọi",
+                        "API có trong code web nhưng chưa bấm tới",
                         gaps.size() + " cần kích hoạt",
                         NodeTypeCatalog.GHOST.iconKey,
                         String.valueOf(gaps.size()),
@@ -946,7 +1091,7 @@ public final class TreeWorkspacePanel extends JPanel {
                             label,
                             h.source,
                             NodeTypeCatalog.GHOST.iconKey,
-                            "CHƯA GỌI",
+                            "CHƯA BẤM",
                             Theme.Token.WARNING,
                             2,
                             label
@@ -1177,12 +1322,13 @@ public final class TreeWorkspacePanel extends JPanel {
                     String m = call.capture.method;
                     String path = call.displayPath();
                     String hay = path + " " + g.actionPath + " " + call.getApiCode() + " " + call.getOperationId()
-                        + " " + call.getApiNameVi() + " " + call.getSemanticTemplate() + (call.isHeld() ? " giữ held" : "");
+                        + " " + call.getApiNameVi() + " " + call.getSemanticTemplate() + (call.isHeld() ? " giữ held" : "")
+                        + " " + call.capture.getIdentityLabel() + " " + call.capture.getResourceKind();
                     if (!matchesSelectedBranchAndFilter(g.actionPath, m, hay, q)) {
                         continue;
                     }
                     int st = call.capture.statusCode;
-                    String statusTxt = call.isHeld() ? ("GIỮ " + call.capture.holdMode)
+                    String statusTxt = call.isHeld() ? "GIỮ LẠI"
                         : (st > 0 ? ("HTTP " + st) : "CAPTURED");
                     out.add(new DisplayRow(
                         m,
@@ -1470,7 +1616,7 @@ public final class TreeWorkspacePanel extends JPanel {
 
     private static final class ApiRowsTableModel extends AbstractTableModel {
         private static final String[] COLS = {"Method", "Endpoint / Path", "Status", "Nhánh hành động", "Trạng thái", "Params",
-            "Mã API", "Tên API"};
+            "Mã API", "Tên API", "Tài khoản"};
         private List<DisplayRow> rows = new ArrayList<>();
 
         void setRows(List<DisplayRow> rows) {
@@ -1497,8 +1643,10 @@ public final class TreeWorkspacePanel extends JPanel {
                 case 4: return r.badgeText;
                 case 5: return r.call != null && r.call.capture != null ? Integer.valueOf(r.call.capture.paramCount()) : Integer.valueOf(0);
                 case 6: return r.call != null && !r.call.getApiCode().isEmpty() ? r.call.getApiCode() : "-";
-                case 7: return r.call != null ? (r.call.getOperationId() + " - " + r.call.getApiNameVi()
-                    + (r.call.getCausedByLabel().isEmpty() ? "" : "  (sau " + r.call.getCausedByLabel() + ")")) : "";
+                case 7: return r.call != null ? (r.call.capture.isStaticFile() ? ("File " + r.call.capture.getResourceKind())
+                    : (r.call.getOperationId() + " - " + r.call.getApiNameVi()
+                    + (r.call.getCausedByLabel().isEmpty() ? "" : "  (chạy theo sau " + r.call.getCausedByLabel() + ")"))) : "";
+                case 8: return r.call != null ? r.call.capture.getIdentityLabel() : "";
                 default: return "";
             }
         }

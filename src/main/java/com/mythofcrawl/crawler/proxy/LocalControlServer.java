@@ -6,6 +6,7 @@ import com.mythofcrawl.crawler.core.guardrail.ProxyInterceptQueue;
 import com.mythofcrawl.crawler.model.AuditNote;
 import com.mythofcrawl.crawler.model.ActionGroup;
 import com.mythofcrawl.crawler.model.ActionStep;
+import com.mythofcrawl.crawler.model.CapturedApiEntry;
 import com.mythofcrawl.crawler.model.CrawlConfig;
 import com.mythofcrawl.crawler.model.CrawlState;
 import com.mythofcrawl.crawler.model.MiniJson;
@@ -248,6 +249,126 @@ public final class LocalControlServer {
         }
     }
 
+    /**
+     * Most recent real 2xx response captured for the same METHOD + endpoint template (any account), decoded,
+     * used as the fake answer for a held action so the web app follows the real success path.
+     */
+    com.mythofcrawl.crawler.core.guardrail.MockResponseStore.Mock findRealResponseTemplate(String method, String endpoint) {
+        if (method == null || method.isEmpty() || endpoint == null || endpoint.isEmpty()) {
+            return null;
+        }
+        String wanted = com.mythofcrawl.crawler.core.guardrail.MockResponseStore.keyOf(method, endpoint);
+        CapturedApiEntry best = null;
+        for (ActionGroup g : state.getActionGroups().snapshotGroups()) {
+            for (com.mythofcrawl.crawler.model.ApiCall c : g.getCalls()) {
+                CapturedApiEntry cap = c.capture;
+                if (cap == null || cap.isHeld() || cap.isStaticFile() || cap.statusCode < 200 || cap.statusCode >= 300) {
+                    continue;
+                }
+                if (!wanted.equals(com.mythofcrawl.crawler.core.guardrail.MockResponseStore.keyOf(cap.method, cap.requestPathWithQuery))) {
+                    continue;
+                }
+                if (best == null || cap.capturedAtMillis > best.capturedAtMillis) {
+                    best = cap;
+                }
+            }
+        }
+        if (best == null) {
+            return null;
+        }
+        String[] decoded = decodeResponseBody(best.responseBytes);
+        if (decoded == null) {
+            return null;
+        }
+        return new com.mythofcrawl.crawler.core.guardrail.MockResponseStore.Mock(method, endpoint, best.statusCode,
+            decoded[0], decoded[1], "phan hoi that " + best.statusCode);
+    }
+
+    /** Returns {contentType, bodyText} from raw response bytes (handles gzip/deflate/chunked), or null. */
+    public static String[] decodeResponseBody(byte[] raw) {
+        if (raw == null || raw.length == 0) {
+            return null;
+        }
+        int split = -1;
+        for (int i = 0; i + 3 < raw.length; i++) {
+            if (raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n') {
+                split = i;
+                break;
+            }
+        }
+        if (split < 0) {
+            return null;
+        }
+        String head = new String(raw, 0, split, StandardCharsets.ISO_8859_1);
+        byte[] body = java.util.Arrays.copyOfRange(raw, split + 4, raw.length);
+        String ct = "application/json; charset=utf-8";
+        String enc = "";
+        boolean chunked = false;
+        for (String line : head.split("\r\n")) {
+            int c = line.indexOf(':');
+            if (c <= 0) {
+                continue;
+            }
+            String name = line.substring(0, c).trim().toLowerCase(Locale.ROOT);
+            String val = line.substring(c + 1).trim();
+            if ("content-type".equals(name)) {
+                ct = val;
+            } else if ("content-encoding".equals(name)) {
+                enc = val.toLowerCase(Locale.ROOT);
+            } else if ("transfer-encoding".equals(name) && val.toLowerCase(Locale.ROOT).contains("chunked")) {
+                chunked = true;
+            }
+        }
+        try {
+            if (chunked) {
+                body = dechunk(body);
+            }
+            if (enc.contains("gzip")) {
+                try (java.util.zip.GZIPInputStream in = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(body))) {
+                    body = in.readAllBytes();
+                }
+            } else if (enc.contains("deflate")) {
+                try (java.util.zip.InflaterInputStream in = new java.util.zip.InflaterInputStream(new java.io.ByteArrayInputStream(body))) {
+                    body = in.readAllBytes();
+                }
+            } else if (!enc.isEmpty() && !enc.contains("identity")) {
+                return null; // brotli/zstd: cannot decode here
+            }
+        } catch (Exception ex) {
+            return null;
+        }
+        return new String[]{ct, new String(body, StandardCharsets.UTF_8)};
+    }
+
+    private static byte[] dechunk(byte[] body) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream(body.length);
+        int pos = 0;
+        while (pos < body.length) {
+            int lineEnd = pos;
+            while (lineEnd + 1 < body.length && !(body[lineEnd] == '\r' && body[lineEnd + 1] == '\n')) {
+                lineEnd++;
+            }
+            String sizeLine = new String(body, pos, lineEnd - pos, StandardCharsets.ISO_8859_1).trim();
+            int semi = sizeLine.indexOf(';');
+            if (semi >= 0) {
+                sizeLine = sizeLine.substring(0, semi);
+            }
+            int size;
+            try {
+                size = Integer.parseInt(sizeLine, 16);
+            } catch (NumberFormatException ex) {
+                return body; // not actually chunked
+            }
+            pos = lineEnd + 2;
+            if (size <= 0 || pos + size > body.length) {
+                break;
+            }
+            out.write(body, pos, size);
+            pos += size + 2;
+        }
+        return out.toByteArray();
+    }
+
     private boolean isTokenAuthorized(Map<String, String> headers) {
         if (!requireToken) {
             return true;
@@ -307,6 +428,18 @@ public final class LocalControlServer {
             if (config.isSmartVirtualEcho() && "POST".equals(heldMethod) && liveIdPool != null && !endpoint.isEmpty()) {
                 liveId = liveIdPool.getLatestId(com.mythofcrawl.crawler.core.guardrail.LiveIdPool.inferResourceFromPath(endpoint));
             }
+            // 1) "Mẫu trả lời giả" set by the tester for this endpoint, 2) a real 2xx answer already seen for it
+            com.mythofcrawl.crawler.core.guardrail.MockResponseStore.Mock mock =
+                state.getMockResponses().find(heldMethod, endpoint);
+            if (mock == null && config.isAutoMockFromRealResponse()) {
+                mock = findRealResponseTemplate(heldMethod, endpoint);
+            }
+            if (mock != null) {
+                writeResponseWithHeaders(out, mock.status, mock.contentType,
+                    "X-Myth-Proxy-Hold: 1\r\nX-Myth-Mock: " + HttpEncodingGuard.asciiSafe(mock.source).replace("\r", "").replace("\n", "") + "\r\n",
+                    mock.body.getBytes(StandardCharsets.UTF_8));
+                return;
+            }
             byte[] json = HttpEncodingGuard.buildVirtual200OkResponseBytes(reason, endpoint, echo, liveId);
             writeResponseWithHeaders(
                 out,
@@ -348,6 +481,7 @@ public final class LocalControlServer {
             resp.put("routeRootLabel", config.getRouteRootLabel());
             resp.put("allowedHosts", new java.util.ArrayList<>(config.getAllowedHostsSet()));
             resp.put("scopeRules", config.getEffectiveScopeRulesForAgent());
+            resp.put("excludedPaths", config.getExcludedPaths());
             resp.put("hasPathScope", config.hasPathScopeRestriction());
             resp.put("seedUrl", config.getPrimaryAllowedEntryUrl());
             resp.put("formFill", config.getFormFillProfile().toAgentMap());

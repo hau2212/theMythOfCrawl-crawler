@@ -108,8 +108,15 @@ public final class BurpSettingsPanel extends JPanel {
     private final JCheckBox cbDeepCrawl = new JCheckBox("Crawl sâu toàn công nghệ (Shadow DOM, Same-origin Iframe, Lazy Scroll, Select Filter, Bảng Editable)");
     private final JSpinner spActionWait = new JSpinner(new SpinnerNumberModel(550, 150, 10000, 50));
     private final JSpinner spCascadeSettle = new JSpinner(new SpinnerNumberModel(8000, 0, 30000, 500));
-    private final JCheckBox cbSmartEcho = new JCheckBox("Phản hồi ảo thông minh cho Action bị giữ (trả lại body + ID thật để SPA gọi tiếp API hệ quả)");
-    private final JCheckBox cbRefreshAuth = new JCheckBox("Khi đẩy Logger++: làm mới Cookie/Authorization/CSRF bằng giá trị phiên mới nhất (chỉ thay header đã có)");
+    private final JCheckBox cbSmartEcho = new JCheckBox("Trả lời giả để web chạy tiếp khi API bị giữ lại (gửi lại dữ liệu đã nhập + ID thật)");
+    private final JCheckBox cbAutoMock = new JCheckBox("Ưu tiên dùng phản hồi thật đã gặp của cùng API làm câu trả lời giả");
+    private final JCheckBox cbRefreshAuth = new JCheckBox("Khi đẩy Logger++: dùng phiên đăng nhập mới nhất (Cookie/Authorization/CSRF) của đúng tài khoản");
+    private final JCheckBox cbStripCache = new JCheckBox("Khi đẩy Logger++: bỏ header cache (If-None-Match/If-Modified-Since) để nhận 200 đủ nội dung");
+    private final JCheckBox cbCaptureFiles = new JCheckBox("Giữ lại file JS / CSS / source map trong phạm vi để đẩy Logger++");
+    private final JCheckBox cbSkipVendor = new JCheckBox("Bỏ qua file thư viện phổ biến (vendor, jquery, react-dom, polyfill...)");
+    private final JCheckBox cbAutoMergeIds = new JCheckBox("Tự gộp ID ngẫu nhiên (>= 3 giá trị khác nhau ở cùng vị trí path thành {tham số})");
+    private final JTextField tfSplitParams = new JTextField(24);
+    private final JTextField tfExcludedPaths = new JTextField(24);
     private final JSpinner spMaxActions = new JSpinner(new SpinnerNumberModel(300, 10, 5000, 20));
     private final JSpinner spMaxPages = new JSpinner(new SpinnerNumberModel(500, 10, 10000, 25));
     private final JSpinner spMaxPagination = new JSpinner(new SpinnerNumberModel(5, 1, 100, 1));
@@ -392,7 +399,16 @@ public final class BurpSettingsPanel extends JPanel {
         gc.gridx = 0; gc.gridy = r; gc.weightx = 0; scopeCard.add(new JLabel("API Base Prefix:"), gc);
         gc.gridx = 1; gc.weightx = 1.0; scopeCard.add(tfApiPrefix, gc); r++;
 
+        tfExcludedPaths.setToolTipText("Ví dụ: /pathA/admin, /pathA/logout*  (trong phạm vi được phép nhưng không bao giờ vào)");
+        gc.gridx = 0; gc.gridy = r; gc.weightx = 0; scopeCard.add(new JLabel("Đường dẫn cấm vào:"), gc);
+        gc.gridx = 1; gc.weightx = 1.0; scopeCard.add(tfExcludedPaths, gc); r++;
+        tfSplitParams.setToolTipText("Ví dụ: type, action. Cùng path nhưng khác giá trị tham số này sẽ được tính là API khác.");
+        gc.gridx = 0; gc.gridy = r; gc.weightx = 0; scopeCard.add(new JLabel("Tham số tách API:"), gc);
+        gc.gridx = 1; gc.weightx = 1.0; scopeCard.add(tfSplitParams, gc); r++;
+
         gc.gridx = 0; gc.gridy = r++; gc.gridwidth = 2; scopeCard.add(cbStrictSeedPath, gc);
+        cbAutoMergeIds.setOpaque(false);
+        gc.gridy = r++; scopeCard.add(cbAutoMergeIds, gc);
         gc.gridy = r++; scopeCard.add(cbStrictExcel, gc);
         gc.gridy = r++; scopeCard.add(cbIgnoreTrailingSlash, gc);
         gc.gridy = r++; scopeCard.add(cbNormalizeIds, gc);
@@ -418,6 +434,10 @@ public final class BurpSettingsPanel extends JPanel {
         cbDeepCrawl.setOpaque(false);
         cbSmartEcho.setOpaque(false);
         cbRefreshAuth.setOpaque(false);
+        cbAutoMock.setOpaque(false);
+        cbStripCache.setOpaque(false);
+        cbCaptureFiles.setOpaque(false);
+        cbSkipVendor.setOpaque(false);
 
         int r = 0;
         gc.gridx = 0; gc.gridy = r++; gc.gridwidth = 2; gc.weightx = 1.0;
@@ -430,12 +450,16 @@ public final class BurpSettingsPanel extends JPanel {
         gc.gridy = r++; agentCard.add(cbAutoFill, gc);
         gc.gridy = r++; agentCard.add(cbDeepCrawl, gc);
         gc.gridy = r++; agentCard.add(cbSmartEcho, gc);
+        gc.gridy = r++; agentCard.add(cbAutoMock, gc);
         gc.gridy = r++; agentCard.add(cbRefreshAuth, gc);
+        gc.gridy = r++; agentCard.add(cbStripCache, gc);
+        gc.gridy = r++; agentCard.add(cbCaptureFiles, gc);
+        gc.gridy = r++; agentCard.add(cbSkipVendor, gc);
 
         gc.gridwidth = 1;
         gc.gridx = 0; gc.gridy = r; gc.weightx = 0; agentCard.add(new JLabel("Wait after each click (ms):"), gc);
         gc.gridx = 1; gc.weightx = 1.0; agentCard.add(spActionWait, gc); r++;
-        gc.gridx = 0; gc.gridy = r; gc.weightx = 0; agentCard.add(new JLabel("Chờ API hệ quả sau action ghi (ms, 0 = tắt):"), gc);
+        gc.gridx = 0; gc.gridy = r; gc.weightx = 0; agentCard.add(new JLabel("Chờ các API chạy theo sau thao tác thêm/sửa/xóa (ms, 0 = tắt):"), gc);
         gc.gridx = 1; gc.weightx = 1.0; agentCard.add(spCascadeSettle, gc); r++;
         gc.gridx = 0; gc.gridy = r; gc.weightx = 0; agentCard.add(new JLabel("Max actions per page:"), gc);
         gc.gridx = 1; gc.weightx = 1.0; agentCard.add(spMaxActions, gc); r++;
@@ -608,6 +632,13 @@ public final class BurpSettingsPanel extends JPanel {
         spCascadeSettle.setValue(config.getCascadeSettleMs());
         cbSmartEcho.setSelected(config.isSmartVirtualEcho());
         cbRefreshAuth.setSelected(config.isRefreshAuthOnPush());
+        cbAutoMock.setSelected(config.isAutoMockFromRealResponse());
+        cbStripCache.setSelected(config.isStripCacheHeadersOnPush());
+        cbCaptureFiles.setSelected(config.isCaptureStaticFiles());
+        cbSkipVendor.setSelected(config.isSkipVendorFiles());
+        cbAutoMergeIds.setSelected(config.isAutoMergeIds());
+        tfSplitParams.setText(config.getSplitParamsCsv());
+        tfExcludedPaths.setText(config.getExcludedPathsCsv());
         spMaxActions.setValue(config.getMaxActionsPerPage());
         spMaxPages.setValue(config.getMaxPages());
         spMaxPagination.setValue(config.getMaxPaginationSamples());
@@ -654,6 +685,13 @@ public final class BurpSettingsPanel extends JPanel {
         config.setCascadeSettleMs(((Number) spCascadeSettle.getValue()).intValue());
         config.setSmartVirtualEcho(cbSmartEcho.isSelected());
         config.setRefreshAuthOnPush(cbRefreshAuth.isSelected());
+        config.setAutoMockFromRealResponse(cbAutoMock.isSelected());
+        config.setStripCacheHeadersOnPush(cbStripCache.isSelected());
+        config.setCaptureStaticFiles(cbCaptureFiles.isSelected());
+        config.setSkipVendorFiles(cbSkipVendor.isSelected());
+        config.setAutoMergeIds(cbAutoMergeIds.isSelected());
+        config.setSplitParamsCsv(tfSplitParams.getText());
+        config.setExcludedPathsCsv(tfExcludedPaths.getText());
         config.setMaxActionsPerPage(((Number) spMaxActions.getValue()).intValue());
         config.setMaxPages(((Number) spMaxPages.getValue()).intValue());
         config.setMaxPaginationSamples(((Number) spMaxPagination.getValue()).intValue());

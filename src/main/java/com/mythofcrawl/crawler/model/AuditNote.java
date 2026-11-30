@@ -30,8 +30,8 @@ public final class AuditNote {
         REDIRECT_DEFERRED("Tạm NOTE chuyển hướng"),
         GRAPHQL_ERROR("Lỗi GraphQL (HTTP 200)"),
         SOFT_AUTH_OR_ERROR("Lỗi ẩn trong JSON 200"),
-        HELD_ACTION("Action giữ tại Proxy"),
-        CASCADE("API hệ quả");
+        HELD_ACTION("Bị giữ lại"),
+        CASCADE("Chạy theo sau thao tác");
 
         public final String label;
 

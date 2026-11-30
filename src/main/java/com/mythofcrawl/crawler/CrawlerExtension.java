@@ -42,6 +42,7 @@ public final class CrawlerExtension implements BurpExtension, ExtensionUnloading
     private static final String PREF_CONFIG_KEY = "theMythOfCrawl.config.v2";
     private static final String PREF_POLICIES_KEY = "theMythOfCrawl.policies.v1";
     private static final String PREF_ROLES_KEY = "theMythOfCrawl.roles.v1";
+    private static final String PREF_MOCKS_KEY = "theMythOfCrawl.mockResponses.v1";
 
     private MontoyaApi api;
     private BurpUiHost uiHost;
@@ -64,6 +65,7 @@ public final class CrawlerExtension implements BurpExtension, ExtensionUnloading
     private CdpSidecarBridge cdpBridge;
     private ExtenderPushManager pushManager;
     private CrawlerTabPanel tabPanel;
+    private CrawlState crawlState;
 
     @Override
     public void initialize(MontoyaApi api) {
@@ -104,7 +106,13 @@ public final class CrawlerExtension implements BurpExtension, ExtensionUnloading
         // Safe Permission Gate always starts locked unless user explicitly enables auto-requests
         this.config.setAllowAutoRequests(false);
         CrawlState state = new CrawlState();
+        this.crawlState = state;
         ExcelSpecMatcher matcher = ExcelSpecMatcher.empty();
+        String savedMocks = uiHost.loadPreference(PREF_MOCKS_KEY, "");
+        if (savedMocks != null && !savedMocks.isEmpty()) {
+            state.getMockResponses().loadFromJson(savedMocks);
+        }
+        applyCatalogSettings();
 
         try {
             java.util.function.Consumer<String> unifiedLogger = msg -> {
@@ -147,6 +155,7 @@ public final class CrawlerExtension implements BurpExtension, ExtensionUnloading
             );
             reqHandler.setChangesBatch(changesBatch);
             reqHandler.setSessionTracker(sessionTracker);
+            reqHandler.setRoleStore(roleStore);
             respHandler = new HtmlAgentInjector(
                 api,
                 config,
@@ -159,6 +168,10 @@ public final class CrawlerExtension implements BurpExtension, ExtensionUnloading
             );
             respHandler.setLiveIdPool(liveIdPool);
             reqHandler.setHeldCaptureSink(respHandler::recordHeldRequest);
+            respHandler.setIdentitySupplier(() -> {
+                com.mythofcrawl.crawler.core.auth.RoleProfile active = roleStore.getActiveRole();
+                return active != null ? active.identityLabel() : "";
+            });
 
             wsHandler = new WebSocketCaptureHandler(
                 config,
@@ -199,6 +212,7 @@ public final class CrawlerExtension implements BurpExtension, ExtensionUnloading
                 unifiedLogger
             );
             this.pushManager.setSessionTracker(sessionTracker);
+            this.pushManager.setRoleStore(roleStore);
             api.http().registerHttpHandler(this.pushManager);
 
             Runnable savePrefs = this::persistPreferences;
@@ -269,6 +283,18 @@ public final class CrawlerExtension implements BurpExtension, ExtensionUnloading
             if (roleStore != null) {
                 uiHost.savePreference(PREF_ROLES_KEY, roleStore.toJson());
             }
+            if (crawlState != null) {
+                uiHost.savePreference(PREF_MOCKS_KEY, crawlState.getMockResponses().toJson());
+            }
+        }
+        applyCatalogSettings();
+    }
+
+    /** Pushes "Tham số tách API" / "Tự gộp ID ngẫu nhiên" settings into the session API catalog. */
+    private void applyCatalogSettings() {
+        if (crawlState != null && config != null) {
+            crawlState.getActionGroups().getCatalog().setSplitParams(config.getSplitParams());
+            crawlState.getActionGroups().getCatalog().setAutoMergeIds(config.isAutoMergeIds());
         }
     }
 

@@ -72,6 +72,12 @@ if ($TestSources.Count -gt 0) {
         if ($LASTEXITCODE -ne 0) {
             throw "InventoryUpgradeTests failed with exit code $LASTEXITCODE"
         }
+
+        Write-Host "Running AccountAndCoverageTests..."
+        & $Java "-Djava.awt.headless=true" -cp $RunCp com.mythofcrawl.crawler.AccountAndCoverageTests
+        if ($LASTEXITCODE -ne 0) {
+            throw "AccountAndCoverageTests failed with exit code $LASTEXITCODE"
+        }
     } finally {
         Pop-Location
     }

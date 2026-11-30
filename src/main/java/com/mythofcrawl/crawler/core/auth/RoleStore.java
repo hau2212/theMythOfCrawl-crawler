@@ -19,6 +19,8 @@ public final class RoleStore {
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private final List<RoleProfile> roles = new ArrayList<>();
     private final CopyOnWriteArrayList<Runnable> listeners = new CopyOnWriteArrayList<>();
+    /** Id of the profile currently used to crawl ("Tài khoản đang crawl"); "" = none. */
+    private volatile String activeRoleId = "";
 
     public InstantEventBus.Subscription subscribe(Runnable listener) {
         if (listener == null) {
@@ -114,6 +116,41 @@ public final class RoleStore {
         }
     }
 
+    /**
+     * Selects the account used for crawling: its headers (e.g. x-crawl-roles / x-crawl-account) and cookies are
+     * injected into every in-scope request, and every captured API is tagged with its identity label.
+     */
+    public void setActiveRole(String id) {
+        this.activeRoleId = id != null ? id.trim() : "";
+        notifyListeners();
+    }
+
+    public String getActiveRoleId() {
+        return activeRoleId;
+    }
+
+    /** Active enabled crawl account, or null when none is selected. */
+    public RoleProfile getActiveRole() {
+        String id = activeRoleId;
+        if (id.isEmpty()) {
+            return null;
+        }
+        RoleProfile r = getRole(id);
+        return r != null && r.enabled ? r : null;
+    }
+
+    public RoleProfile findByIdentityLabel(String identityLabel) {
+        if (identityLabel == null || identityLabel.isEmpty()) {
+            return null;
+        }
+        for (RoleProfile r : snapshotRoles()) {
+            if (identityLabel.equals(r.identityLabel())) {
+                return r;
+            }
+        }
+        return null;
+    }
+
     public List<RoleProfile> snapshotRoles() {
         lock.readLock().lock();
         try {
@@ -148,6 +185,7 @@ public final class RoleStore {
             Map<String, Object> root = new LinkedHashMap<>();
             root.put("version", Integer.valueOf(1));
             root.put("roles", list);
+            root.put("activeRoleId", activeRoleId);
             return MiniJson.stringify(root);
         } finally {
             lock.readLock().unlock();
@@ -172,6 +210,8 @@ public final class RoleStore {
         try {
             roles.clear();
             roles.addAll(loaded);
+            Object act = root.get("activeRoleId");
+            activeRoleId = act != null ? String.valueOf(act) : "";
         } finally {
             lock.writeLock().unlock();
         }

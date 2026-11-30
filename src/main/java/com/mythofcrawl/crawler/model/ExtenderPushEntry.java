@@ -42,6 +42,10 @@ public final class ExtenderPushEntry {
     public final String holdMode;
     public final String causedByLabel;
     public final boolean stateChanging;
+    /** Crawl account that captured this API ("A / account-a"). */
+    public final String identityLabel;
+    /** "HTML" / "JS" / "CSS" / "MAP" for page & code files, "" for APIs. */
+    public final String fileKind;
 
     private boolean selected = true;
     private volatile Status status = Status.QUEUED;
@@ -72,6 +76,8 @@ public final class ExtenderPushEntry {
         this.holdMode = call.capture.holdMode;
         this.causedByLabel = call.getCausedByLabel();
         this.stateChanging = call.isStateChanging();
+        this.identityLabel = call.capture.getIdentityLabel();
+        this.fileKind = call.capture.getResourceKind();
     }
 
     public String getRefreshedHeaders() {
@@ -84,7 +90,7 @@ public final class ExtenderPushEntry {
 
     /** "HTTP gốc" display: real status, or "GIỮ" for actions held at proxy during crawl. */
     public String originalStatusLabel() {
-        return held ? "GIỮ" : String.valueOf(originalStatus);
+        return held ? "GIỮ LẠI" : String.valueOf(originalStatus);
     }
 
     /**
@@ -168,11 +174,17 @@ public final class ExtenderPushEntry {
         if (!apiCode.isEmpty()) {
             sb.append(" | ").append(apiCode).append(' ').append(operationId).append(" | ").append(apiNameVi);
         }
+        if (!identityLabel.isEmpty()) {
+            sb.append(" | Tài khoản: ").append(identityLabel);
+        }
+        if (!fileKind.isEmpty() && !"HTML".equals(fileKind)) {
+            sb.append(" | File ").append(fileKind);
+        }
         if (held) {
-            sb.append(" | ACTION giữ lúc crawl (").append(holdMode).append(")");
+            sb.append(" | Bị giữ lại lúc crawl (").append(CapturedApiEntry.friendlyHoldMode(holdMode)).append(")");
         }
         if (!causedByLabel.isEmpty()) {
-            sb.append(" | sau ").append(causedByLabel);
+            sb.append(" | chạy theo sau ").append(causedByLabel);
         }
         if (!excelStt.isEmpty()) {
             sb.append(" | STT:").append(excelStt);

@@ -318,9 +318,9 @@ public final class InventoryUpgradeTests {
         assertTrue(out.length() > 500, "xlsx written");
 
         SimpleXlsxReader.WorkbookData wb = SimpleXlsxReader.readFile(out);
-        assertEquals("API Inventory", wb.getSheetNames().get(0), "inventory is the first sheet");
-        assertTrue(wb.getSheetNames().contains("API JS chưa gọi"), "gap sheet present");
-        List<List<String>> rows = wb.getRows("API Inventory");
+        assertEquals("Danh sách API", wb.getSheetNames().get(0), "inventory is the first sheet");
+        assertTrue(wb.getSheetNames().contains("Chưa bấm tới"), "gap sheet present");
+        List<List<String>> rows = wb.getRows("Danh sách API");
         SimpleXlsxReader.ColumnGuess guess = SimpleXlsxReader.guessColumns(rows);
         assertEquals(0, guess.headerRowIndex, "header row detected");
         assertEquals(0, guess.sttCol, "STT column");
@@ -335,9 +335,9 @@ public final class InventoryUpgradeTests {
         assertTrue(reimported.findMatch("GET", "/api/orders/999", new CrawlConfig()) != null,
             "re-imported {orderId} template matches a new concrete id");
 
-        List<List<String>> gaps = wb.getRows("API JS chưa gọi");
+        List<List<String>> gaps = wb.getRows("Chưa bấm tới");
         assertTrue(gaps.size() == 2 && gaps.get(1).get(1).contains("/api/orders/{"), "gap row exported");
-        List<List<String>> actions = wb.getRows("Action (ghi-xóa)");
+        List<List<String>> actions = wb.getRows("API thêm-sửa-xóa");
         assertTrue(actions.size() >= 3, "action sheet lists POST + DELETE");
         assertTrue(actions.get(1).get(6).contains("GET"), "cascade GET listed under held POST: " + actions.get(1));
         passed++;

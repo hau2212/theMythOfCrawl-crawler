@@ -1,6 +1,62 @@
-# theMythOfCrawl Crawler — `V_1.2_beta` (Burp Suite Java Extension)
+# theMythOfCrawl Crawler — `V_1.3_beta` (Burp Suite Java Extension)
 
 Burp Suite Montoya API extension (**Java `--release 17`**, **zero external runtime dependencies**, không AI, không FlatLaf) hỗ trợ audit & crawl website đa công nghệ (React/Vue/Angular/Next.js/Web Components/PWA) qua **Firefox / Chrome / Chromium / Burp Built-in Browser** đi qua Burp Proxy. Phiên bản **`V_1.0_beta`** tái kiến trúc theo **7 Luật Kiến trúc Cứng (7 Hard Engineering Invariants)**, lấy **Tree-First Workspace (`Cây làm việc`)** làm trung tâm, tích hợp **Action Guardrail 2 tầng (`Luật & Chặn` + `Intercept Queue`)**, **Quản lý đa Role & JWT TTL (`Roles & Auth`)**, và tuân thủ triệt để nguyên tắc **Crawl-First, Explicit Batch Push Later** sang **Logger++ (Extender) -> Elasticsearch**.
+
+---
+
+## Có gì mới trong `V_1.3_beta` — Crawl theo tài khoản, chỉ đúng function được giao
+
+### Bảng tên gọi (tên mới dễ hiểu)
+| Tên trên giao diện | Nghĩa là |
+|---|---|
+| **Tài khoản đang crawl** | Tài khoản (Role + tên) mà mọi request đang được gắn header định danh |
+| **Bị giữ lại** | API thêm/sửa/xóa bị chặn ở Burp, server chưa nhận (trước đây là HOLD_AT_PROXY) |
+| **API chạy theo sau** | Các API web tự gọi tiếp sau một thao tác (trước đây là cascade) |
+| **Trả lời giả** | Câu trả lời Burp đưa cho trình duyệt khi API bị giữ lại, để web chạy tiếp |
+| **Mẫu trả lời giả** | Câu trả lời giả bạn lưu sẵn cho 1 API (lấy từ phản hồi thật hoặc tự gõ) |
+| **Cho gửi thật 1 lần** | Mở khóa đúng 1 lần cho 1 API bị giữ để đi tiếp luồng nhiều bước |
+| **Đường dẫn cấm vào** | Path nằm trong phạm vi nhưng tuyệt đối không vào (vd `/pathA/admin`) |
+| **Tham số tách API** | Tham số mà giá trị khác nhau nghĩa là API khác (vd `type`, `action`) |
+| **Tự gộp ID ngẫu nhiên** | Đoạn path thay đổi liên tục được gộp thành `{tham số}` |
+| **Chưa bấm tới** | API có trong code web (JS) nhưng chưa từng được gọi khi crawl |
+| **Thử quyền chéo** | Gửi lại API của tài khoản A bằng tài khoản B để dò lỗi phân quyền |
+
+### 1. Chỉ crawl đúng function được giao
+- Ô **Target Host(s)**: `domainABC.com/pathA` (nhiều function: `domainABC.com/pathA, domainABC.com/pathC`). Chỉ trang thuộc `/pathA` được vào; `/pathB`, `/`, `/pathAB` bị chặn; API do trang `/pathA` gọi vẫn được ghi kể cả khi nằm ở `/api/...`.
+- Ô **Đường dẫn cấm vào** (Cài đặt → Target Scope): `/pathA/admin, /pathA/logout*` — áp cho cả Burp lẫn agent JS (kể cả route `#/...` của SPA).
+
+### 2. Tài khoản đang crawl + header định danh
+- Tab **Roles & Auth**: mỗi tài khoản = **Role** (gõ tự do, vd `A`) + **Tên tài khoản** (vd `account-a`) + các header, mỗi dòng 1 header:
+  ```
+  x-crawl-roles: A
+  x-crawl-account: account-a
+  ```
+  (có thể thêm `Authorization: Bearer ...` hoặc cookie nếu muốn Burp tự gắn phiên).
+- Bấm **Dùng tài khoản này để crawl** (hoặc menu **Thêm → Tài khoản đang crawl**). Từ đó mọi request trong phạm vi được Burp gắn các header này (gắn ở Burp nên không gây lỗi CORS), và mọi API ghi nhận được **gắn nhãn tài khoản** (`A / account-a`). Đổi tài khoản → crawl lại → API của tài khoản B được lưu riêng, không bị gộp mất.
+- Phiên đăng nhập (Cookie/Authorization) được nhớ **riêng cho từng tài khoản**; khi đẩy Logger++ mỗi API dùng đúng phiên mới nhất của tài khoản đã bắt được nó, và giữ nguyên header định danh để lọc trên Elastic.
+
+### 3. Chênh lệch API giữa các role
+- Excel có **mỗi tài khoản 1 cột** (status `200`, `403`, `GIỮ`, hoặc `-` = không gọi tới), sheet **So sánh tài khoản** (chỉ có ở A, bị chặn ở B, khác status) và **Đếm số lượng** (theo loại × tài khoản, API chung, API riêng).
+- **Thêm → Thử quyền chéo giữa tài khoản**: lấy API của A gửi lại bằng header + phiên của B. Kết luận: *Bị chặn (đúng)* / *NGHI LỖI PHÂN QUYỀN* (B nhận 2xx nội dung gần giống A) / *nội dung khác, kiểm tra tay* / *404*. Mặc định **chỉ gửi GET**; muốn gửi cả API thêm/sửa/xóa phải tick và xác nhận. Request mang comment `[THỬ QUYỀN]` để lọc ra khỏi Logger++ nếu cần.
+
+### 4. POST bị chặn ở bước 1 mà phía sau còn 5–6 API
+Thứ tự Burp trả lời cho trình duyệt khi API bị giữ lại:
+1. **Mẫu trả lời giả** bạn đã lưu cho API đó (chuột phải dòng API → *Dùng phản hồi này làm mẫu* / *Sửa mẫu trả lời giả*).
+2. **Phản hồi thật đã gặp** của cùng API (ví dụ bạn đã chạy thật 1 lần trên tài khoản test) — tự động.
+3. Trả lời giả chung (gửi lại dữ liệu đã nhập + 1 ID thật).
+
+Nếu bước sau cần dữ liệu thật của server: chuột phải → **Cho gửi thật 1 lần** (hiệu lực 15 phút, đúng 1 request của API đó), rồi bấm lại trên web.
+
+### 5. Excel theo tài khoản, lọc & sắp xếp tùy ý
+**Thêm → Xuất báo cáo → Excel danh sách API** mở hộp thoại: chọn tài khoản (A, B, A+B...), tài khoản chính, kiểu lọc (*Tất cả* / *Mọi tài khoản đều gọi được* / *Chỉ riêng tài khoản chính* / *Chỉ chỗ khác biệt*), sắp xếp (*mã API*, *endpoint*, *loại*, *số tài khoản*, *tài khoản chính lên trước*), hoặc **chỉ xuất bảng đếm**. Các sheet: Danh sách API, So sánh tài khoản, Theo từng thao tác, API thêm-sửa-xóa, Chưa bấm tới, File HTML-JS, Thử quyền chéo, So với Excel gốc, Đếm số lượng, Tổng quan. File vẫn nạp lại được làm Excel chuẩn.
+
+### 6. Cùng API khác tham số / ID ngẫu nhiên
+- Khác giá trị tham số **không** tạo API mới (chỉ ghi NOTE "Khác tham số") — trừ tham số hàm: `?action=`, `?cmd=`, `?op=`..., JSON-RPC `"method"`, và các tham số bạn khai ở **Tham số tách API**.
+- **Tự gộp ID ngẫu nhiên**: ngoài số/UUID/hex/ULID/ngày/email/mã nghiệp vụ, nếu cùng vị trí path có ≥ 3 giá trị khác nhau trông như dữ liệu (có số, rất dài, hoặc chữ ngẫu nhiên kiểu `kdjfhsqz`) thì tự gộp thành `{tham số}`; các API đã có được gộp vào **mã nhỏ nhất** (mã đã đẩy không đổi). Từ chức năng (`profile`, `settings`, `export`...) không bao giờ bị gộp. Slug có nghĩa (`ao-thun-nam`) gộp tay: chuột phải dòng API → **Gộp một đoạn path thành {tham số}**.
+
+### 7. File HTML / JS để đẩy Logger++
+- Trang HTML được ghi như trước; file **JS / CSS / source map** trong phạm vi giờ được giữ lại trong nhánh **[File tĩnh]** (không lẫn vào danh sách API, trùng URL chỉ tính 1, bỏ file thư viện như vendor/jquery/react-dom nếu bật).
+- Tab Đẩy Logger++ → Actions: **Nạp toàn bộ trang HTML**, **Nạp toàn bộ file JS / CSS / source map**, **Nạp toàn bộ API của 1 tài khoản**. Khi đẩy tự bỏ `If-None-Match`/`If-Modified-Since` để server trả 200 đủ nội dung (không phải 304).
 
 ---
 
@@ -94,7 +150,7 @@ Bộ ghi XLSX tự viết, không thêm thư viện; nội dung ô luôn là chu
 
 - `dist/theMythOfCrawl-crawler.jar` — File Extension `.jar` đã build sẵn để nạp vào Burp Suite.
 - `lib/montoya-api.jar` — PortSwigger Burp Montoya API (`2025.12`) phục vụ biên dịch.
-- `src/main/resources/` — `crawler-agent.js`, `version.properties` (`version=V_1.2_beta`), và `fonts/` (`BeVietnamPro-*.ttf`, `JetBrainsMono-*.ttf`).
+- `src/main/resources/` — `crawler-agent.js`, `version.properties` (`version=V_1.3_beta`), và `fonts/` (`BeVietnamPro-*.ttf`, `JetBrainsMono-*.ttf`).
 - `src/main/java/com/mythofcrawl/crawler/`:
   - `core/` — Lõi thuần Java (`core/sync/`, `core/guardrail/`, `core/auth/`, `core/tree/`, `core/naming/`).
   - `bridge/` — Cầu nối `UiHost`, `BurpUiHost`, `HeadlessUiHost`.
@@ -103,8 +159,9 @@ Bộ ghi XLSX tự viết, không thêm thư viện; nội dung ô luôn là chu
 - `src/test/java/com/mythofcrawl/crawler/`:
   - `BlueprintGuardTests.java` — Kiểm thử tự động 7 Luật Kiến trúc Cứng, WCAG AA Contrast Matrix, Guardrail Engine, 0ms Push Auto-Expand, và xuất ảnh chụp giao diện Headless Light/Dark PNG (`build/visual-snapshots/`).
   - `CrawlerUnitTests.java` (16 nhóm unit test lõi) & `DeepCrawlerTests.java` (18 nhóm test tích hợp Montoya API).
+  - `AccountAndCoverageTests.java` (V_1.3): phạm vi function + đường dẫn cấm, tài khoản đang crawl (header, nhãn, phiên riêng), tách API theo tham số hàm, tự gộp/gộp tay ID, cho gửi thật 1 lần, mẫu trả lời giả, Excel theo tài khoản, thử quyền chéo, file HTML/JS.
   - `InventoryUpgradeTests.java` (V_1.2): đặt tên API, mã Inventory, ghi nhận Action bị giữ và trả slot in-flight, chuỗi cascade, đẩy Logger++ (thứ tự, làm mới phiên, kết quả), xuất `.xlsx` rồi nạp lại làm Excel chuẩn, quét JS theo method.
-- `build.ps1` (Windows) / `build.sh` (Linux/macOS) — Biên dịch `--release 17 -Xlint:unchecked,deprecation`, chạy đủ 4 bộ test (`CrawlerUnitTests`, `DeepCrawlerTests`, `BlueprintGuardTests`, `InventoryUpgradeTests`) trước khi đóng gói `dist/theMythOfCrawl-crawler.jar`.
+- `build.ps1` (Windows) / `build.sh` (Linux/macOS) — Biên dịch `--release 17 -Xlint:unchecked,deprecation`, chạy đủ 5 bộ test (`CrawlerUnitTests`, `DeepCrawlerTests`, `BlueprintGuardTests`, `InventoryUpgradeTests`, `AccountAndCoverageTests`) trước khi đóng gói `dist/theMythOfCrawl-crawler.jar`.
 - `scripts/release-guard.ps1` — Chốt chặn phát hành bất biến (**Immutable Release Guard**) đọc `version.properties`, từ chối ghi đè hoặc xóa git tag/release đã tồn tại.
 
 ---

@@ -167,6 +167,14 @@ public final class ApiNamer {
      */
     public static Naming name(String method, String pathWithQuery, String graphqlOp, String reqContentType,
                               String respMimeHint) {
+        return name(method, pathWithQuery, graphqlOp, reqContentType, respMimeHint, "");
+    }
+
+    /**
+     * @param rpcHint function name carried in the body (JSON-RPC {@code "method"}), used like {@code ?action=}
+     */
+    public static Naming name(String method, String pathWithQuery, String graphqlOp, String reqContentType,
+                              String respMimeHint, String rpcHint) {
         String m = method == null || method.isBlank() ? "GET" : method.trim().toUpperCase(Locale.ROOT);
         String rawPath = stripToPath(pathWithQuery);
         String query = extractQuery(pathWithQuery);
@@ -191,7 +199,7 @@ public final class ApiNamer {
         }
 
         // 2. RPC-style query action (?action=saveUser, ?act=, ?cmd=, ?op=, ?method=, ?do=, ?task=)
-        String rpcAction = findRpcAction(query);
+        String rpcAction = rpcHint != null && !rpcHint.isBlank() ? rpcHint.trim() : findRpcAction(query);
 
         // 3. Resource chain analysis (ignore versions & infrastructure prefixes)
         List<String> literals = new ArrayList<>();
@@ -469,7 +477,7 @@ public final class ApiNamer {
         return n == 1 ? name : name + n;
     }
 
-    static String paramNameFor(String prevLiteral) {
+    public static String paramNameFor(String prevLiteral) {
         if (prevLiteral == null || prevLiteral.isEmpty()) {
             return "id";
         }
@@ -546,6 +554,80 @@ public final class ApiNamer {
         } catch (Exception ignored) {
             return s;
         }
+    }
+
+    /** Function name carried in the query (?action= / ?cmd= / ?op= ...), or "". */
+    public static String rpcAction(String pathWithQuery) {
+        return findRpcAction(extractQuery(pathWithQuery));
+    }
+
+    /** Value of one query parameter (case-insensitive name), or "". */
+    public static String queryParam(String pathWithQuery, String name) {
+        String q = extractQuery(pathWithQuery);
+        if (q.isEmpty() || name == null) {
+            return "";
+        }
+        for (String pair : q.split("&")) {
+            int eq = pair.indexOf('=');
+            String k = eq >= 0 ? pair.substring(0, eq) : pair;
+            if (k.equalsIgnoreCase(name.trim())) {
+                return eq >= 0 ? urlDecodeLite(pair.substring(eq + 1)) : "";
+            }
+        }
+        return "";
+    }
+
+    private static final Set<String> EXTRA_RESERVED = new HashSet<>(List.of(
+        "new", "create", "add", "edit", "update", "delete", "remove", "list", "all", "detail", "details", "info",
+        "config", "settings", "setting", "admin", "home", "index", "graphql", "page", "pages", "default",
+        "latest", "recent", "top", "popular", "count", "summary", "stats", "options", "meta", "metadata",
+        "health", "status", "version", "manifest", "public", "private", "batch", "bulk", "tree", "children"));
+
+    /** Words that are functions/resources, never IDs: they must never be auto-merged into a {param}. */
+    public static boolean isReservedWord(String seg) {
+        if (seg == null || seg.isEmpty()) {
+            return true;
+        }
+        String low = stripExt(seg).toLowerCase(Locale.ROOT);
+        String norm = low.replace('_', '-');
+        return NOISE_PREFIX.contains(low) || SELF_WORDS.contains(low) || VERSION.matcher(low).matches()
+            || VERB_VI.containsKey(norm) || VERB_VI.containsKey(norm.replace("-", "")) || AUTH_VERBS.contains(norm)
+            || SEARCH_WORDS.contains(norm) || EXPORT_WORDS.contains(norm) || UPLOAD_WORDS.contains(norm)
+            || EXTRA_RESERVED.contains(norm);
+    }
+
+    /**
+     * True when a literal segment value looks like data rather than a function name: contains a digit,
+     * is long, or is a random-looking letter string (very few vowels, e.g. "kdjfhsqz").
+     */
+    public static boolean looksLikeData(String seg) {
+        if (seg == null || seg.isEmpty()) {
+            return false;
+        }
+        if (isDynamicSegment(seg)) {
+            return true;
+        }
+        int digits = 0;
+        int letters = 0;
+        int vowels = 0;
+        for (int i = 0; i < seg.length(); i++) {
+            char c = Character.toLowerCase(seg.charAt(i));
+            if (Character.isDigit(c)) {
+                digits++;
+            } else if (Character.isLetter(c)) {
+                letters++;
+                if ("aeiouy".indexOf(c) >= 0) {
+                    vowels++;
+                }
+            }
+        }
+        if (digits > 0) {
+            return true;
+        }
+        if (seg.length() >= 16) {
+            return true;
+        }
+        return letters >= 6 && vowels * 5 < letters; // < 20% vowels: random-looking
     }
 
     private static String findRpcAction(String query) {

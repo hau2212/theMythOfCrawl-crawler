@@ -87,6 +87,30 @@ public final class RoleProfile {
         this.updatedAtMs = now;
     }
 
+    /** Role / permission group label shown everywhere (e.g. "A", "ADMIN"). */
+    public String roleLabel() {
+        return tier != null ? tier : "";
+    }
+
+    /** Account label (e.g. "account-a"). */
+    public String accountLabel() {
+        return name != null ? name : "";
+    }
+
+    /** "A / account-a": the identity tag stored on every API captured while this profile is the active crawl account. */
+    public String identityLabel() {
+        return identityLabel(roleLabel(), accountLabel());
+    }
+
+    public static String identityLabel(String role, String account) {
+        String r = role != null ? role.trim() : "";
+        String a = account != null ? account.trim() : "";
+        if (r.isEmpty() && a.isEmpty()) {
+            return "";
+        }
+        return r.isEmpty() ? a : (a.isEmpty() ? r : r + " / " + a);
+    }
+
     public RoleProfile withHeader(String key, String value) {
         if (key != null && !key.trim().isEmpty()) {
             headers.put(key.trim(), value != null ? value : "");

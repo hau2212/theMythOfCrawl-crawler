@@ -597,6 +597,22 @@
       var u = new URL(rawUrl, location.href);
       if (u.protocol !== "http:" && u.protocol !== "https:") return false;
       var h = (u.hostname || "").toLowerCase();
+      // "Đường dẫn cấm vào": excluded prefixes win over every allow rule
+      var excluded = (stateObj && Array.isArray(stateObj.excludedPaths)) ? stateObj.excludedPaths : [];
+      if (excluded.length > 0) {
+        var exPath = u.pathname || "/";
+        var exFrag = u.hash ? u.hash.slice(1) : "";
+        var exHash = exFrag.indexOf("/") === 0 ? exFrag : (exFrag.indexOf("!/") === 0 ? exFrag.slice(1) : "");
+        for (var exIdx = 0; exIdx < excluded.length; exIdx++) {
+          var exPref = String(excluded[exIdx] || "");
+          if (!exPref) continue;
+          var exWild = exPref.charAt(exPref.length - 1) === "*";
+          if (exWild) exPref = exPref.slice(0, -1);
+          if (pathMatchesPrefixJs(exPath, exPref, exWild) || (exHash && pathMatchesPrefixJs(exHash, exPref, exWild))) {
+            return false;
+          }
+        }
+      }
       var scopeRules = (stateObj && Array.isArray(stateObj.scopeRules)) ? stateObj.scopeRules : [];
       if (scopeRules.length > 0) {
         var rawPath = u.pathname || "/";

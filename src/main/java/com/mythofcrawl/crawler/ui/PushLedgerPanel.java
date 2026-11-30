@@ -14,6 +14,7 @@ import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JFileChooser;
 import javax.swing.JLabel;
+import javax.swing.JMenu;
 import javax.swing.JMenuItem;
 import javax.swing.JOptionPane;
 import javax.swing.JPanel;
@@ -167,7 +168,7 @@ public final class PushLedgerPanel extends JPanel {
         buildTablePane();
         this.colMgr = new TableSelectionPreserver.ColumnManager(
             tblPush, "pushLedger", config, onPersistConfig,
-            new int[]{46, 42, 88, 92, 240, 66, 220, 62, 66, 68, 170, 64, 220, 130, 110}, 2, 7, 14);
+            new int[]{46, 42, 88, 92, 240, 66, 220, 62, 66, 68, 170, 64, 220, 130, 110, 120, 60}, 2, 7, 14);
         centerCards.add(spPush, "TABLE");
         centerCards.add(emptyState, "EMPTY");
         add(centerCards, BorderLayout.CENTER);
@@ -221,8 +222,30 @@ public final class PushLedgerPanel extends JPanel {
         JPopupMenu menu = new JPopupMenu();
         JMenuItem miAddGrp = new JMenuItem("Nạp Nhóm đang chọn từ HTTP History");
         JMenuItem miAddAll = new JMenuItem("Nạp toàn bộ API đã bắt");
-        JMenuItem miAddChains = new JMenuItem("Nạp Action + chuỗi API hệ quả (đúng thứ tự)");
-        JMenuItem miAddHeld = new JMenuItem("Nạp chỉ Action bị giữ lúc crawl (chưa gửi server)");
+        JMenuItem miAddChains = new JMenuItem("Nạp API thêm-sửa-xóa + các API chạy theo sau (đúng thứ tự)");
+        JMenuItem miAddHeld = new JMenuItem("Nạp API bị giữ lại lúc crawl (chưa gửi server)");
+        JMenuItem miAddHtml = new JMenuItem("Nạp toàn bộ trang HTML");
+        JMenuItem miAddCode = new JMenuItem("Nạp toàn bộ file JS / CSS / source map");
+        JMenu mByAccount = new JMenu("Nạp toàn bộ API của 1 tài khoản");
+        for (String acc : com.mythofcrawl.crawler.excel.ApiInventoryExporter.accountsIn(groupStore)) {
+            if (com.mythofcrawl.crawler.excel.ApiInventoryExporter.NO_ACCOUNT.equals(acc)) {
+                continue;
+            }
+            JMenuItem mi = new JMenuItem(acc);
+            mi.addActionListener(ev -> {
+                int n = pushManager.enqueueByIdentity(groupStore.snapshotGroups(), acc);
+                if (logger != null) {
+                    logger.accept("Đã nạp " + n + " API của tài khoản " + acc + " vào hàng chờ đẩy.");
+                }
+                refreshView();
+            });
+            mByAccount.add(mi);
+        }
+        if (mByAccount.getItemCount() == 0) {
+            JMenuItem none = new JMenuItem("(chưa có API nào gắn tài khoản)");
+            none.setEnabled(false);
+            mByAccount.add(none);
+        }
         JMenuItem miSelAll = new JMenuItem("Chọn tất cả");
         JMenuItem miDeselAll = new JMenuItem("Bỏ chọn tất cả");
         JMenuItem miRequeue = new JMenuItem("Đặt lại 'Chờ đẩy' cho dòng đã chọn");
@@ -261,7 +284,7 @@ public final class PushLedgerPanel extends JPanel {
         miAddChains.addActionListener(e -> {
             int added = pushManager.enqueueActionChains(groupStore.snapshotGroups());
             if (logger != null) {
-                logger.accept("Đã nạp " + added + " API (Action + chuỗi hệ quả, theo thứ tự thời gian) vào hàng chờ đẩy.");
+                logger.accept("Đã nạp " + added + " API (thêm-sửa-xóa + API chạy theo sau, theo thứ tự thời gian) vào hàng chờ đẩy.");
             }
             if (added == 0) {
                 refreshView();
@@ -270,11 +293,25 @@ public final class PushLedgerPanel extends JPanel {
         miAddHeld.addActionListener(e -> {
             int added = pushManager.enqueueHeldActions(groupStore.snapshotGroups());
             if (logger != null) {
-                logger.accept("Đã nạp " + added + " Action bị giữ lúc crawl. Hãy duyệt kỹ trước khi bấm Đẩy (sẽ gửi THẬT tới server).");
+                logger.accept("Đã nạp " + added + " API bị giữ lại lúc crawl. Hãy duyệt kỹ trước khi bấm Đẩy (sẽ gửi THẬT tới server).");
             }
             if (added == 0) {
                 refreshView();
             }
+        });
+        miAddHtml.addActionListener(e -> {
+            int n = pushManager.enqueueFiles(groupStore.snapshotGroups(), "HTML");
+            if (logger != null) {
+                logger.accept("Đã nạp " + n + " trang HTML vào hàng chờ đẩy.");
+            }
+            refreshView();
+        });
+        miAddCode.addActionListener(e -> {
+            int n = pushManager.enqueueFiles(groupStore.snapshotGroups(), "FILES");
+            if (logger != null) {
+                logger.accept("Đã nạp " + n + " file JS/CSS/map vào hàng chờ đẩy.");
+            }
+            refreshView();
         });
         miSelAll.addActionListener(e -> pushManager.selectAll(true));
         miDeselAll.addActionListener(e -> pushManager.selectAll(false));
@@ -286,6 +323,9 @@ public final class PushLedgerPanel extends JPanel {
         menu.add(miAddAll);
         menu.add(miAddChains);
         menu.add(miAddHeld);
+        menu.add(mByAccount);
+        menu.add(miAddHtml);
+        menu.add(miAddCode);
         menu.addSeparator();
         menu.add(miSelAll);
         menu.add(miDeselAll);
@@ -555,7 +595,7 @@ public final class PushLedgerPanel extends JPanel {
         private final String[] COLS = {
             "Chọn", "#", "Giờ Đẩy", "Trạng thái", "Tên Nhóm (Action Path)", "Method",
             "Endpoint / Path", "Excel", "HTTP Gốc", "HTTP Đẩy", "NOTE",
-            "Mã API", "Tên API (operationId)", "Kết quả", "Làm mới phiên"
+            "Mã API", "Tên API", "Kết quả", "Phiên đăng nhập mới", "Tài khoản", "Loại"
         };
         private List<ExtenderPushEntry> rows = new ArrayList<>();
         private int totalSourceCount = 0;
@@ -584,7 +624,7 @@ public final class PushLedgerPanel extends JPanel {
                     boolean hit = criteria.matches(
                         en.method, st, "", 0, !en.notesSummary.isEmpty(), !en.excelStt.isEmpty(), false,
                         en.groupPath, en.endpoint, en.method, en.getStatus().label, en.notesSummary, en.getErrorText(),
-                        en.apiCode, en.operationId, en.apiNameVi, en.verdict());
+                        en.apiCode, en.operationId, en.apiNameVi, en.verdict(), en.identityLabel, en.fileKind);
                     if (!hit) {
                         continue;
                     }
@@ -647,10 +687,12 @@ public final class PushLedgerPanel extends JPanel {
                 case 9: return Integer.valueOf(e.getPushedHttpStatus());
                 case 10: return !e.getErrorText().isEmpty() ? e.getErrorText() : e.notesSummary;
                 case 11: return e.apiCode.isEmpty() ? "-" : e.apiCode;
-                case 12: return (e.held ? "[GIỮ] " : "") + (e.operationId.isEmpty() ? "" : e.operationId + " - ")
-                    + e.apiNameVi + (e.causedByLabel.isEmpty() ? "" : "  (sau " + e.causedByLabel + ")");
+                case 12: return (e.held ? "[GIỮ LẠI] " : "") + (e.operationId.isEmpty() ? "" : e.operationId + " - ")
+                    + e.apiNameVi + (e.causedByLabel.isEmpty() ? "" : "  (chạy theo sau " + e.causedByLabel + ")");
                 case 13: return e.verdict();
                 case 14: return e.getRefreshedHeaders().isEmpty() ? "-" : e.getRefreshedHeaders();
+                case 15: return e.identityLabel.isEmpty() ? "-" : e.identityLabel;
+                case 16: return e.fileKind.isEmpty() ? "API" : e.fileKind;
                 default: return "";
             }
         }

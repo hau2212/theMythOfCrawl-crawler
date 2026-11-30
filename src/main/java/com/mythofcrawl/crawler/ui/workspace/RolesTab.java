@@ -70,9 +70,9 @@ public final class RolesTab extends JPanel {
     private final Timer countdownTimer;
 
     private final JPanel topBar = new JPanel(new BorderLayout(Theme.SPACE_2, Theme.SPACE_1));
-    private final SearchField searchField = new SearchField("Tìm tên Role, tier, nhánh...", 120);
+    private final SearchField searchField = new SearchField("Tìm tài khoản, role, nhánh...", 120);
     private final Pill pillSummary = new Pill("0 roles", Theme.Token.INFO);
-    private final Ui.UiButton btnNewRole = Ui.solidPrimary("Thêm Role mới", VectorIcons.plus(Theme.inkWhite()));
+    private final Ui.UiButton btnNewRole = Ui.solidPrimary("Thêm tài khoản", VectorIcons.plus(Theme.inkWhite()));
     private final Ui.UiButton btnAuditRoles = Ui.tonalBtn(Theme.Token.ACCENT, "Kiểm tra Auth đa Role", VectorIcons.shieldCheck(Theme.token(Theme.Token.ACCENT).text()));
 
     private final RolesTableModel tableModel = new RolesTableModel();
@@ -81,10 +81,10 @@ public final class RolesTab extends JPanel {
 
     // Right Editor + JWT Decoder
     private final JPanel editorCard = new JPanel(new BorderLayout(0, Theme.SPACE_2));
-    private final JLabel lblEditorTitle = new JLabel("Biên tập Role / Phiên đăng nhập");
+    private final JLabel lblEditorTitle = new JLabel("Tài khoản / header định danh");
     private final ModernToggleSwitch swEnabled = new ModernToggleSwitch("Kích hoạt", true, Theme.Token.SUCCESS);
     private final JTextField txtName = new JTextField(18);
-    private final JComboBox<String> cbTier = new JComboBox<>(new String[]{"ADMIN", "STAFF", "USER", "GUEST", "CUSTOM"});
+    private final JComboBox<String> cbTier = new JComboBox<>(new String[]{"A", "B", "ADMIN", "STAFF", "USER", "GUEST"});
     private final JTextArea txtHeaders = new JTextArea(4, 24);
     private final JTextArea txtCookies = new JTextArea(3, 24);
     private final JTextField txtBranches = new JTextField(20);
@@ -97,8 +97,10 @@ public final class RolesTab extends JPanel {
     private final WrappedText txtJwtDecoded = new WrappedText("Dán 'Authorization: Bearer <jwt>' vào ô Headers để giải mã payload & đếm ngược TTL tự động.", true, FontManager.monoRegular());
 
     private final Pill lblSaveBanner = new Pill("Sẵn sàng", Theme.Token.NEUTRAL);
-    private final Ui.UiButton btnSaveRole = Ui.solidPrimary("Lưu Role (Ctrl+S)", VectorIcons.check(Theme.inkWhite()));
+    private final Ui.UiButton btnSaveRole = Ui.solidPrimary("Lưu (Ctrl+S)", VectorIcons.check(Theme.inkWhite()));
     private final Ui.UiButton btnDeleteRole = Ui.dangerBtn("Xóa", VectorIcons.trash(Theme.inkWhite()));
+    private final Ui.UiButton btnUseForCrawl = Ui.tonalBtn(Theme.Token.SUCCESS, "Dùng tài khoản này để crawl",
+        VectorIcons.check(Theme.token(Theme.Token.SUCCESS).text()));
 
     private String editingRoleId = "";
     private final boolean[] restoringSel = {false};
@@ -117,7 +119,7 @@ public final class RolesTab extends JPanel {
         this.onChanged = onChanged;
 
         this.rolesWrap = ThemedTable.wrapWithEmptyState(
-            tblRoles, "Chưa cấu hình Role nào", "Bấm 'Thêm Role mới' để khai báo Header/Cookie/JWT cho ADMIN, USER, GUEST...");
+            tblRoles, "Chưa có tài khoản nào", "Bấm 'Thêm tài khoản', đặt Role (vd: A) + tên tài khoản (vd: account-a) + header định danh.");
 
         setLayout(new BorderLayout(Theme.SPACE_2, Theme.SPACE_2));
         setBorder(BorderFactory.createEmptyBorder(Theme.SPACE_2, Theme.SPACE_2, Theme.SPACE_2, Theme.SPACE_2));
@@ -222,6 +224,7 @@ public final class RolesTab extends JPanel {
         java.awt.Dimension compactDim = new java.awt.Dimension(110, 28);
         txtName.setPreferredSize(compactDim);
         cbTier.setPreferredSize(new java.awt.Dimension(96, 28));
+        cbTier.setEditable(true);
         txtBranches.setPreferredSize(compactDim);
         txtEndpoints.setPreferredSize(compactDim);
         txtNotes.setPreferredSize(compactDim);
@@ -241,28 +244,28 @@ public final class RolesTab extends JPanel {
 
         gc.gridx = 0; gc.gridy = 0; gc.gridwidth = 1; gc.weightx = 0.65;
         gc.insets = new java.awt.Insets(0, 0, Theme.SPACE_2, Theme.SPACE_2);
-        form.add(labeled("Tên Role", txtName), gc);
+        form.add(labeled("Tên tài khoản (vd: account-a)", txtName), gc);
         gc.gridx = 1; gc.weightx = 0.35;
         gc.insets = new java.awt.Insets(0, 0, Theme.SPACE_2, 0);
-        form.add(labeled("Cấp (Tier)", cbTier), gc);
+        form.add(labeled("Role (gõ tự do, vd: A)", cbTier), gc);
 
         JScrollPane spHdr = new JScrollPane(txtHeaders);
         spHdr.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         spHdr.setPreferredSize(new java.awt.Dimension(160, 76));
         gc.gridx = 0; gc.gridy = 1; gc.gridwidth = 2; gc.weightx = 1.0;
-        form.add(labeled("HTTP Headers (mỗi dòng: Header-Name: value)", spHdr), gc);
+        form.add(labeled("Header gắn vào mọi request khi crawl bằng tài khoản này (mỗi dòng 1 header, vd: x-crawl-roles: A)", spHdr), gc);
 
         JScrollPane spCk = new JScrollPane(txtCookies);
         spCk.setHorizontalScrollBarPolicy(JScrollPane.HORIZONTAL_SCROLLBAR_NEVER);
         spCk.setPreferredSize(new java.awt.Dimension(160, 62));
         gc.gridy = 2;
-        form.add(labeled("Cookies (mỗi dòng: cookieName=cookieValue)", spCk), gc);
+        form.add(labeled("Cookie gắn thêm (mỗi dòng: ten=gia_tri, để trống nếu đăng nhập trên trình duyệt)", spCk), gc);
 
         gc.gridy = 3;
-        form.add(labeled("Giới hạn Nhánh UI (phân cách bằng dấu phẩy, trống = tất cả)", txtBranches), gc);
+        form.add(labeled("Chỉ gắn ở các nhánh UI (cách nhau dấu phẩy, trống = mọi nơi)", txtBranches), gc);
 
         gc.gridy = 4;
-        form.add(labeled("Giới hạn Endpoint Pattern (phân cách bằng dấu phẩy)", txtEndpoints), gc);
+        form.add(labeled("Chỉ gắn ở các endpoint chứa (cách nhau dấu phẩy, trống = mọi nơi)", txtEndpoints), gc);
 
         gc.gridy = 5;
         form.add(labeled("Ghi chú", txtNotes), gc);
@@ -299,6 +302,8 @@ public final class RolesTab extends JPanel {
         footerRight.setOpaque(false);
         btnDeleteRole.addActionListener(e -> deleteCurrentRole());
         btnSaveRole.addActionListener(e -> saveCurrentRole());
+        btnUseForCrawl.addActionListener(e -> toggleUseForCrawl());
+        footerRight.add(btnUseForCrawl);
         footerRight.add(btnDeleteRole);
         footerRight.add(btnSaveRole);
 
@@ -324,7 +329,7 @@ public final class RolesTab extends JPanel {
 
     private void startNewRole() {
         editingRoleId = "";
-        lblEditorTitle.setText("Thêm Role / Profile mới");
+        lblEditorTitle.setText("Thêm tài khoản mới");
         swEnabled.setSelected(true);
         txtName.setText("");
         cbTier.setSelectedItem("USER");
@@ -334,13 +339,13 @@ public final class RolesTab extends JPanel {
         txtEndpoints.setText("");
         txtNotes.setText("");
         btnDeleteRole.setEnabled(false);
-        lblSaveBanner.setPill("Đang soạn Role mới", Theme.Token.NEUTRAL, false);
+        lblSaveBanner.setPill("Đang soạn tài khoản mới", Theme.Token.NEUTRAL, false);
         updateJwtPreview();
     }
 
     private void loadRoleIntoEditor(RoleProfile rp) {
         editingRoleId = rp.id;
-        lblEditorTitle.setText("Sửa Role [" + rp.id + "]");
+        lblEditorTitle.setText("Sửa tài khoản " + rp.identityLabel());
         swEnabled.setSelected(rp.enabled);
         txtName.setText(rp.name);
         cbTier.setSelectedItem(rp.tier);
@@ -357,7 +362,8 @@ public final class RolesTab extends JPanel {
         txtEndpoints.setText(String.join(", ", rp.endpointPatterns));
         txtNotes.setText(rp.notes);
         btnDeleteRole.setEnabled(true);
-        lblSaveBanner.setPill("Đang sửa " + rp.name, Theme.Token.INFO, false);
+        lblSaveBanner.setPill("Đang sửa " + rp.identityLabel(), Theme.Token.INFO, false);
+        updateUseButton();
         updateJwtPreview();
     }
 
@@ -365,7 +371,7 @@ public final class RolesTab extends JPanel {
         String tier = String.valueOf(cbTier.getSelectedItem());
         String name = txtName.getText().trim();
         if (name.isEmpty()) {
-            name = tier + "-Profile";
+            name = "account-" + tier.toLowerCase(java.util.Locale.ROOT);
             txtName.setText(name);
         }
         String id = editingRoleId.isEmpty() ? UUID.randomUUID().toString().substring(0, 8) : editingRoleId;
@@ -406,15 +412,36 @@ public final class RolesTab extends JPanel {
         btnDeleteRole.setEnabled(true);
         lblSaveBanner.setPill("Đã lưu: " + rp.name, Theme.Token.SUCCESS, true);
         if (toast != null) {
-            toast.show(Theme.Token.SUCCESS, "Đã lưu Role", rp.name + " (" + rp.tier + ")");
+            toast.show(Theme.Token.SUCCESS, "Đã lưu tài khoản", rp.identityLabel());
         }
         notifyMutated();
+    }
+
+    /** Saves the edited account and makes it (or stops it being) the active crawl account. */
+    private void toggleUseForCrawl() {
+        RoleProfile rp = buildProfileFromEditor();
+        roleStore.upsertRole(rp);
+        editingRoleId = rp.id;
+        boolean nowActive = !rp.id.equals(roleStore.getActiveRoleId());
+        roleStore.setActiveRole(nowActive ? rp.id : "");
+        lblSaveBanner.setPill(nowActive ? "Đang crawl bằng " + rp.identityLabel() : "Đã ngừng gắn tài khoản",
+            nowActive ? Theme.Token.SUCCESS : Theme.Token.NEUTRAL, true);
+        if (toast != null) {
+            toast.show(Theme.Token.INFO, "Tài khoản đang crawl", nowActive ? rp.identityLabel() : "Không gắn");
+        }
+        updateUseButton();
+        notifyMutated();
+    }
+
+    private void updateUseButton() {
+        boolean active = !editingRoleId.isEmpty() && editingRoleId.equals(roleStore.getActiveRoleId());
+        btnUseForCrawl.setText(active ? "Ngừng gắn tài khoản này" : "Dùng tài khoản này để crawl");
     }
 
     private void deleteCurrentRole() {
         if (!editingRoleId.isEmpty() && roleStore.deleteRole(editingRoleId)) {
             if (toast != null) {
-                toast.show(Theme.Token.WARNING, "Đã xóa Role", txtName.getText());
+                toast.show(Theme.Token.WARNING, "Đã xóa tài khoản", txtName.getText());
             }
             startNewRole();
             notifyMutated();
@@ -542,6 +569,7 @@ public final class RolesTab extends JPanel {
                 }
                 out.add(r);
             }
+            tableModel.setActiveId(roleStore.getActiveRoleId());
             tableModel.setRows(out);
             pillSummary.setPill(enabledCount + "/" + out.size() + " đang bật", Theme.Token.INFO, false);
             rolesWrap.refreshEmptyState();
@@ -628,8 +656,13 @@ public final class RolesTab extends JPanel {
     }
 
     private static final class RolesTableModel extends AbstractTableModel {
-        private static final String[] COLS = {"Bật", "Tier", "Tên Role", "Headers / Cookies", "JWT TTL", "Phạm vi"};
+        private static final String[] COLS = {"Bật", "Role", "Tài khoản", "Headers / Cookies", "JWT TTL", "Phạm vi", "Đang crawl"};
         private List<RoleProfile> rows = Collections.emptyList();
+        private String activeId = "";
+
+        void setActiveId(String id) {
+            this.activeId = id != null ? id : "";
+        }
 
         void setRows(List<RoleProfile> list) {
             this.rows = list != null ? list : Collections.emptyList();
@@ -663,6 +696,7 @@ public final class RolesTab extends JPanel {
                     if (r.branchPrefixes.isEmpty() && r.endpointPatterns.isEmpty()) return "Toàn bộ";
                     return String.join(", ", r.branchPrefixes);
                 }
+                case 6: return r.id.equals(activeId) ? "ĐANG CRAWL" : "";
                 default: return "";
             }
         }
