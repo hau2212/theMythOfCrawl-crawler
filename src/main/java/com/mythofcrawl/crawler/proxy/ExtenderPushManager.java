@@ -11,6 +11,7 @@ import burp.api.montoya.http.handler.RequestToBeSentAction;
 import burp.api.montoya.http.handler.ResponseReceivedAction;
 import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.message.requests.HttpRequest;
+import com.mythofcrawl.crawler.core.auth.SessionHeaderTracker;
 import com.mythofcrawl.crawler.model.ActionGroup;
 import com.mythofcrawl.crawler.model.ApiCall;
 import com.mythofcrawl.crawler.model.CapturedApiEntry;
@@ -72,6 +73,7 @@ public final class ExtenderPushManager implements HttpHandler {
 
     private final AtomicReference<PendingAnnotation> activePushAnnotation = new AtomicReference<>();
     private final ConcurrentHashMap<Integer, PendingAnnotation> activeMessageComments = new ConcurrentHashMap<>();
+    private volatile SessionHeaderTracker sessionTracker;
 
     public ExtenderPushManager(
         MontoyaApi api,
@@ -83,6 +85,10 @@ public final class ExtenderPushManager implements HttpHandler {
         this.config = config;
         this.onUpdated = onUpdated;
         this.logger = logger;
+    }
+
+    public void setSessionTracker(SessionHeaderTracker tracker) {
+        this.sessionTracker = tracker;
     }
 
     public boolean isPushing() {
@@ -134,12 +140,64 @@ public final class ExtenderPushManager implements HttpHandler {
         return enqueueCalls(group.getCalls());
     }
 
+    /**
+     * Enqueues every state-changing call (POST/PUT/PATCH/DELETE, held actions, semantic mutations) together
+     * with the cascade calls that followed it inside the same action group, in chronological order, so that
+     * Logger++ receives "action -> refetch/detail" exactly as the UI produced it and every row carries the
+     * real post-action server state.
+     */
+    public synchronized int enqueueActionChains(List<ActionGroup> groups) {
+        if (groups == null || groups.isEmpty()) {
+            return 0;
+        }
+        List<ApiCall> chain = new ArrayList<>();
+        for (ActionGroup g : groups) {
+            List<ApiCall> calls = g.getCalls();
+            java.util.Set<Long> roots = new java.util.HashSet<>();
+            for (ApiCall c : calls) {
+                if (c.isStateChanging()) {
+                    roots.add(c.callUid);
+                }
+            }
+            if (roots.isEmpty()) {
+                continue;
+            }
+            for (ApiCall c : calls) {
+                if (roots.contains(c.callUid) || roots.contains(c.getCausedByCallUid())) {
+                    chain.add(c);
+                }
+            }
+        }
+        return enqueueCalls(chain);
+    }
+
+    /** Enqueues only the actions that were held/dropped/drafted during crawl (never reached the server). */
+    public synchronized int enqueueHeldActions(List<ActionGroup> groups) {
+        List<ApiCall> held = new ArrayList<>();
+        if (groups != null) {
+            for (ActionGroup g : groups) {
+                for (ApiCall c : g.getCalls()) {
+                    if (c.isHeld()) {
+                        held.add(c);
+                    }
+                }
+            }
+        }
+        return enqueueCalls(held);
+    }
+
     public synchronized int enqueueCalls(List<ApiCall> calls) {
         if (calls == null || calls.isEmpty()) {
             return 0;
         }
+        // Chronological replay order preserves server state evolution (create -> list -> detail -> delete)
+        List<ApiCall> ordered = new ArrayList<>(calls);
+        ordered.removeIf(c -> c == null || c.capture == null);
+        ordered.sort(java.util.Comparator
+            .comparingLong((ApiCall c) -> c.capture.capturedAtMillis)
+            .thenComparingLong(c -> c.callUid));
         int added = 0;
-        for (ApiCall call : calls) {
+        for (ApiCall call : ordered) {
             if (call == null || call.capture == null) {
                 continue;
             }
@@ -262,6 +320,7 @@ public final class ExtenderPushManager implements HttpHandler {
                         // Strict packet integrity: never add correlation headers; only apply user header filter if explicitly toggled ON
                         req = config.getHeaderFilterProfile()
                             .applyToMontoyaRequest(req, cap.host, cap.fullUrl, true);
+                        req = refreshSessionHeaders(req, cap.host, item);
 
                         activePushAnnotation.set(new PendingAnnotation(item.buildBurpComment(), svc.host()));
                         item.setPushedAtText(fmt.format(new Date()));
@@ -320,6 +379,36 @@ public final class ExtenderPushManager implements HttpHandler {
         return true;
     }
 
+    /**
+     * Replaces session-bearing headers that already exist in the captured request (Cookie, Authorization,
+     * CSRF...) with the most recent live value seen in Proxy traffic for the same host. Never adds headers.
+     */
+    private HttpRequest refreshSessionHeaders(HttpRequest req, String host, ExtenderPushEntry item) {
+        SessionHeaderTracker tracker = this.sessionTracker;
+        if (tracker == null || req == null || !config.isRefreshAuthOnPush()) {
+            item.setRefreshedHeaders("");
+            return req;
+        }
+        try {
+            java.util.Map<String, String> current = new java.util.LinkedHashMap<>();
+            for (burp.api.montoya.http.message.HttpHeader h : req.headers()) {
+                if (SessionHeaderTracker.isTracked(h.name()) && !current.containsKey(h.name())) {
+                    current.put(h.name(), h.value());
+                }
+            }
+            java.util.Map<String, String> fresh = tracker.computeRefresh(host, current);
+            HttpRequest out = req;
+            for (java.util.Map.Entry<String, String> e : fresh.entrySet()) {
+                out = out.withUpdatedHeader(e.getKey(), e.getValue());
+            }
+            item.setRefreshedHeaders(String.join(", ", fresh.keySet()));
+            return out;
+        } catch (Exception ex) {
+            item.setRefreshedHeaders("");
+            return req;
+        }
+    }
+
     private void notifyUi() {
         if (onUpdated != null) {
             onUpdated.run();
@@ -366,18 +455,25 @@ public final class ExtenderPushManager implements HttpHandler {
     public void exportLedgerCsv(File file) throws Exception {
         StringBuilder sb = new StringBuilder();
         sb.append('\uFEFF');
-        sb.append("#,Gio Day,Trang Thai,Ten Nhom (Action Path),Method,Endpoint,Params,Excel STT,HTTP Goc,HTTP Day,NOTE\n");
+        sb.append("#,Gio Day,Trang Thai,Ma API,operationId,Ten API,Loai,Ten Nhom (Action Path),Method,Endpoint,Params,Excel STT,HTTP Goc,HTTP Day,Ket qua,Lam moi phien,Sau action,NOTE\n");
         for (ExtenderPushEntry e : snapshotEntries()) {
             sb.append(e.seq).append(',')
               .append(csv(e.getPushedAtText())).append(',')
               .append(csv(e.getStatus().label)).append(',')
+              .append(csv(e.apiCode)).append(',')
+              .append(csv(e.operationId)).append(',')
+              .append(csv(e.apiNameVi)).append(',')
+              .append(csv(e.categoryLabel)).append(',')
               .append(csv(e.groupPath)).append(',')
               .append(csv(e.method)).append(',')
               .append(csv(e.endpoint)).append(',')
               .append(csv(e.paramsSummary)).append(',')
               .append(csv(e.excelStt)).append(',')
-              .append(e.originalStatus).append(',')
+              .append(csv(e.originalStatusLabel())).append(',')
               .append(e.getPushedHttpStatus() > 0 ? String.valueOf(e.getPushedHttpStatus()) : "-").append(',')
+              .append(csv(e.verdict())).append(',')
+              .append(csv(e.getRefreshedHeaders())).append(',')
+              .append(csv(e.causedByLabel)).append(',')
               .append(csv(e.notesSummary)).append('\n');
         }
         try (Writer w = new OutputStreamWriter(Files.newOutputStream(file.toPath()), StandardCharsets.UTF_8)) {

@@ -425,7 +425,7 @@ public final class CrawlerTabPanel extends JPanel {
         refreshModeFromState();
         refreshSafetySummary();
         refreshPendingCount();
-        logFromUi("theMythOfCrawl Crawler V_1.1_beta sẵn sàng [Form TEXT: \""
+        logFromUi("theMythOfCrawl Crawler V_1.2_beta sẵn sàng [Form TEXT: \""
             + this.config.getFormFillProfile().get(FormFillProfile.Field.TEXT) + "\"].");
     }
 
@@ -562,6 +562,10 @@ public final class CrawlerTabPanel extends JPanel {
         miImport.addActionListener(e -> onImportExcel());
 
         JMenu mExport = new JMenu("Xuất báo cáo");
+        JMenuItem miXlsx = new JMenuItem("Excel API Inventory (.xlsx) - đặt tên, Action, chưa gọi...");
+        miXlsx.addActionListener(e -> controller.exportReportAsync(this, "xlsx"));
+        mExport.add(miXlsx);
+        mExport.addSeparator();
         JMenuItem miCsv = new JMenuItem("CSV (Nhóm + NOTE + Excel)...");
         JMenuItem miJson = new JMenuItem("JSON...");
         JMenuItem miMd = new JMenuItem("Markdown...");
@@ -959,6 +963,19 @@ public final class CrawlerTabPanel extends JPanel {
             out.add(new SpotlightDialog.SearchEntry("RULE", r.name, r.scope + " | " + r.mode,
                 r.allow ? Theme.Token.SUCCESS : Theme.Token.PENDING,
                 () -> mainTabs.setSelectedIndex(TAB_GUARDRAILS)));
+        }
+        for (com.mythofcrawl.crawler.core.naming.ApiCatalog.Entry inv : state.getActionGroups().getCatalog().snapshotEntries()) {
+            List<String> paths = inv.getActionPaths();
+            String branch = paths.isEmpty() ? "" : paths.get(0);
+            out.add(new SpotlightDialog.SearchEntry("API", inv.code + " " + inv.operationId + " - " + inv.nameVi,
+                inv.method + " " + inv.template + (branch.isEmpty() ? "" : "  |  " + branch)
+                    + (inv.getHeldCount() > 0 ? "  |  GIỮ x" + inv.getHeldCount() : ""),
+                inv.category.stateChanging ? Theme.Token.WARNING : Theme.Token.SUCCESS, () -> {
+                    mainTabs.setSelectedIndex(TAB_TREE);
+                    if (!branch.isEmpty()) {
+                        treeWorkspacePanel.setFocusBranch(branch);
+                    }
+                }));
         }
         for (ActionGroup g : state.getActionGroups().snapshotGroups()) {
             out.add(new SpotlightDialog.SearchEntry("BRANCH", g.actionPath, g.callCount() + " API",

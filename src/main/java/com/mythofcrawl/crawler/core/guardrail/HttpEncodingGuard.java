@@ -69,8 +69,52 @@ public final class HttpEncodingGuard {
      * Builds the virtual JSON body returned when a request is held safely at Proxy (`HOLD_AT_PROXY`).
      */
     public static byte[] buildVirtual200OkResponseBytes(String reason, String endpoint) {
+        return buildVirtual200OkResponseBytes(reason, endpoint, null, null);
+    }
+
+    /**
+     * "Smart echo" virtual body: mirrors the held JSON request fields (and, for creations, a real
+     * live ID harvested from earlier responses) at the top level and under {@code data}, so SPA
+     * success handlers keep running and the follow-up (cascade) APIs such as list refetches or
+     * detail navigations still fire and get captured, without the server ever receiving the action.
+     *
+     * @param echoFields top-level fields of the held JSON request body (may be null)
+     * @param liveId     an existing real ID for the target resource (may be null)
+     */
+    public static byte[] buildVirtual200OkResponseBytes(
+        String reason,
+        String endpoint,
+        Map<String, Object> echoFields,
+        String liveId
+    ) {
         Map<String, Object> body = new LinkedHashMap<>();
+        Map<String, Object> data = new LinkedHashMap<>();
+        if (echoFields != null) {
+            int n = 0;
+            for (Map.Entry<String, Object> e : echoFields.entrySet()) {
+                if (e.getKey() == null || n++ >= 64) {
+                    continue;
+                }
+                String k = e.getKey();
+                String kl = k.toLowerCase(java.util.Locale.ROOT);
+                if (kl.contains("password") || kl.contains("passwd") || kl.contains("secret")) {
+                    continue;
+                }
+                data.put(k, e.getValue());
+            }
+        }
+        if (liveId != null && !liveId.isEmpty() && !data.containsKey("id")) {
+            // keep numeric IDs numeric so SPA strict comparisons (===) and route builders behave as with real data
+            data.put("id", liveId.matches("\\d{1,15}") ? (Object) Long.valueOf(liveId) : liveId);
+        }
+        for (Map.Entry<String, Object> e : data.entrySet()) {
+            body.putIfAbsent(e.getKey(), e.getValue());
+        }
         body.put("ok", Boolean.TRUE);
+        body.putIfAbsent("success", Boolean.TRUE);
+        if (!data.isEmpty() && !body.containsKey("data")) {
+            body.put("data", data);
+        }
         body.put("heldAtProxy", Boolean.TRUE);
         body.put("virtualResponse", Boolean.TRUE);
         body.put("reason", reason != null ? reason : "Held safely by Action Guardrail");

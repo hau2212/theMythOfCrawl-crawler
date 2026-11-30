@@ -13,6 +13,7 @@ import burp.api.montoya.proxy.http.ProxyResponseHandler;
 import burp.api.montoya.proxy.http.ProxyResponseReceivedAction;
 import burp.api.montoya.proxy.http.ProxyResponseToBeSentAction;
 import burp.api.montoya.utilities.CompressionType;
+import com.mythofcrawl.crawler.core.guardrail.HttpEncodingGuard;
 import com.mythofcrawl.crawler.core.guardrail.LiveIdPool;
 import com.mythofcrawl.crawler.excel.ApiSpecEntry;
 import com.mythofcrawl.crawler.excel.ExcelSpecMatcher;
@@ -463,7 +464,7 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
             excelStt.isEmpty() ? "-" : excelStt,
             method, fullUrl, pathWithQuery, host, port, https,
             actionPath, reqPreview, respPreview, status, respLen, params, capturedAt,
-            tempStore, httpMode, sha);
+            tempStore, httpMode, sha, reqCt, "");
 
         ApiCall recordedCall = state.getActionGroups().recordCall(
             group, cap, endpointKey, graphqlOp, excelStt, excelSpecPath, excelLoaded, excelUpgraded, mimeLabel);
@@ -479,6 +480,103 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
             }
         }
         notifyUi();
+    }
+
+    /**
+     * Records a request that the Action Guardrail kept away from the server (HOLD_AT_PROXY / LOCK_2XX /
+     * INTERCEPT DROP / SAVE_DRAFT) as a first-class API call in its UI action group, with the full original
+     * request (lossless temp-file copy) so the tester can review it and explicitly push it later through
+     * Extender -> Logger++ to obtain the real server status. Runs on the same single capture worker as
+     * normal captures, so chronological order inside the group (action -> cascade) is preserved.
+     */
+    public void recordHeldRequest(
+        HttpRequest req,
+        CrawlState.ActionContextSnapshot boundCtx,
+        CrawlState.Status statusAtHold,
+        String holdMode,
+        String reason
+    ) {
+        if (req == null || req.httpService() == null) {
+            return;
+        }
+        HttpService svc = req.httpService();
+        String method = req.method() != null ? req.method().toUpperCase(Locale.ROOT) : "GET";
+        String pathWithQuery = req.path() != null ? req.path() : "/";
+        if ("OPTIONS".equals(method) || isStaticAsset(pathWithQuery)) {
+            return;
+        }
+        String fullUrl = req.url() != null ? req.url() : pathWithQuery;
+        String referer = req.headerValue("Referer");
+        if (config.hasPathScopeRestriction()) {
+            boolean provenCtx = boundCtx != null && boundCtx.explicitMythCtx;
+            if (!provenCtx && referer != null && !referer.trim().isEmpty() && !config.isUrlAllowedForCrawl(referer)) {
+                return;
+            }
+        }
+        String reqCt = req.headerValue("Content-Type");
+        String httpVer = req.httpVersion();
+        HttpMode httpMode = (httpVer != null && httpVer.contains("2")) ? HttpMode.HTTP_2 : HttpMode.HTTP_1;
+        byte[] reqPreview = copyBoundedBytes(req.toByteArray(), CapturedApiEntry.MAX_INLINE_REQUEST_BYTES + 1);
+        byte[] reqBodyForParams = copyBoundedBytes(req.body(), MAX_PARAM_BODY_BYTES);
+        byte[] virtualResp = HttpEncodingGuard.buildFullVirtual200OkHttpMessage(
+            HttpEncodingGuard.asciiSafe(reason), pathWithQuery);
+        HttpRequest lossless = null;
+        if (api != null) {
+            try {
+                lossless = req.copyToTempFile();
+            } catch (Exception ignored) {
+            }
+        }
+        final HttpRequest finalLossless = lossless;
+        final long captureGen = state.getResetGeneration();
+        final long heldAt = System.currentTimeMillis();
+        final String mode = holdMode != null && !holdMode.isEmpty() ? holdMode : "HOLD_AT_PROXY";
+        final ExcelSpecMatcher currentMatcher = this.matcher;
+
+        captureExecutor.execute(() -> {
+            if (state.getResetGeneration() != captureGen) {
+                return;
+            }
+            String actionPath = boundCtx != null && boundCtx.actionPath != null
+                ? boundCtx.actionPath : state.getCurrentActionPath();
+            ActionGroup group = boundCtx != null ? boundCtx.group : null;
+            if (statusAtHold != CrawlState.Status.RUNNING) {
+                actionPath = (referer != null && !referer.isEmpty())
+                    ? PathNamer.buildActionPath(referer, "manual", "", config.isNormalizeRouteIds(), config.getRouteRootLabel())
+                    : config.getRouteRootLabel() + " > manual";
+                group = state.getActionGroups().openGroup(actionPath, "manual", "", referer != null ? referer : "");
+            } else if (group == null) {
+                group = state.getActionGroups().openGroup(actionPath, "", "", state.getCurrentPageUrl());
+            }
+            String excelStt = "";
+            String excelSpecPath = "";
+            boolean excelLoaded = currentMatcher != null && currentMatcher.isLoaded();
+            if (excelLoaded) {
+                ApiSpecEntry spec = currentMatcher.findMatch(method, pathWithQuery, config);
+                if (spec != null) {
+                    excelStt = spec.stt;
+                    excelSpecPath = spec.rawSpecPath;
+                }
+            }
+            Set<String> params = ParamExtractor.extractParameterKeys(pathWithQuery, reqCt, reqBodyForParams);
+            String graphqlOp = ParamExtractor.extractGraphqlOperation(pathWithQuery, reqCt, reqBodyForParams);
+            String endpointKey = buildEndpointKey(method, pathWithQuery, graphqlOp, null, config);
+            CapturedApiEntry cap = new CapturedApiEntry(
+                excelStt.isEmpty() ? "-" : excelStt,
+                method, fullUrl, pathWithQuery, svc.host(), svc.port(), svc.secure(),
+                actionPath, reqPreview, virtualResp, 0, 0, params, heldAt,
+                null, httpMode, "", reqCt, mode);
+            if (finalLossless != null) {
+                cap.attachHeldRequestStore(finalLossless);
+            }
+            ApiCall call = state.getActionGroups().recordCall(
+                group, cap, endpointKey, graphqlOp, excelStt, excelSpecPath, excelLoaded, false, "");
+            if (call != null && call.getHits() == 1) {
+                log(String.format("[GIỮ %s] %s %s  <--  %s  (%s)", mode, method, call.displayPath(), actionPath,
+                    call.inventoryLabel()));
+            }
+            notifyUi();
+        });
     }
 
     private void inspectJsonResponseAndHarvestIds(

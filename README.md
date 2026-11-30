@@ -1,6 +1,51 @@
-# theMythOfCrawl Crawler — `V_1.0_beta` (Burp Suite Java Extension)
+# theMythOfCrawl Crawler — `V_1.2_beta` (Burp Suite Java Extension)
 
 Burp Suite Montoya API extension (**Java `--release 17`**, **zero external runtime dependencies**, không AI, không FlatLaf) hỗ trợ audit & crawl website đa công nghệ (React/Vue/Angular/Next.js/Web Components/PWA) qua **Firefox / Chrome / Chromium / Burp Built-in Browser** đi qua Burp Proxy. Phiên bản **`V_1.0_beta`** tái kiến trúc theo **7 Luật Kiến trúc Cứng (7 Hard Engineering Invariants)**, lấy **Tree-First Workspace (`Cây làm việc`)** làm trung tâm, tích hợp **Action Guardrail 2 tầng (`Luật & Chặn` + `Intercept Queue`)**, **Quản lý đa Role & JWT TTL (`Roles & Auth`)**, và tuân thủ triệt để nguyên tắc **Crawl-First, Explicit Batch Push Later** sang **Logger++ (Extender) -> Elasticsearch**.
+
+---
+
+## Có gì mới trong `V_1.2_beta` — Crawl không cần Excel chuẩn, không sót API Action
+
+### 1. Đặt tên API tự động & Mã API ổn định (`core/naming/ApiNamer`, `ApiCatalog`)
+Khi không có file Excel chuẩn, mỗi API duy nhất (`METHOD + host + template`) tự được cấp:
+- **Mã API** ổn định `A0001, A0002...` (không tái sử dụng sau Reset) để dò trên UI, Logger++ và Elastic.
+- **Template ngữ nghĩa**: `/api/v1/orders/123/items/9f..` → `/api/v1/orders/{orderId}/items/{itemId}` (nhận diện số, UUID, ULID, hex, ngày, email, mã nghiệp vụ `ORD-2024-000123`, token).
+- **operationId** kiểu OpenAPI: `listOrders`, `getOrder`, `createOrder`, `updateOrder`, `deleteOrderItem`, `cancelOrder`, `searchProducts`, `getUserInfo` (RPC), `saveUser` (`?action=`), tên GraphQL operation...
+- **Tên tiếng Việt** + **Loại**: "Tạo mới orders" (Tạo mới), "Hủy orders" (Thao tác nghiệp vụ), "Đăng nhập" (Xác thực)...
+- Tìm nhanh bằng **Ctrl+K** theo mã/tên/endpoint → nhảy thẳng tới nhánh UI đã gọi API đó. Bảng API trong *Cây làm việc* có thêm cột **Mã API / Tên API** và tên API của action gây ra nó.
+
+### 2. API Action bị giữ (`HOLD_AT_PROXY` / `LOCK_2XX` / `DROP` / `SAVE_DRAFT`) không còn bị mất
+- Trước đây request bị giữ chỉ nằm trong nhật ký Guardrail, **không thành API** nên không đẩy được sang Logger++. Nay mỗi request bị giữ được ghi thành API trong đúng nhóm thao tác UI, kèm **toàn bộ request gốc** (bản sao temp-file không mất byte, kể cả body > 256 KB), trạng thái `GIỮ (HOLD_AT_PROXY)` và NOTE hướng dẫn.
+- **Phản hồi ảo thông minh**: response 200 ảo trả lại chính các field của body JSON và một **ID thật** lấy từ `LiveIdPool` (với POST tạo mới). Nhờ vậy SPA vẫn chạy tiếp success handler, và các API hệ quả (refetch danh sách, mở chi tiết...) vẫn được gọi và ghi nhận. Không bao giờ trả lại field kiểu password/secret.
+- Sửa lỗi rò bộ đếm in-flight: request bị giữ/DROP trước đây giữ slot in-flight tới 60 giây, khiến agent tưởng mạng còn bận.
+
+### 3. Chuỗi Action → API hệ quả (Cascade) chính xác
+- Agent JS: sau một thao tác có request ghi (POST/PUT/PATCH/DELETE hoặc bị giữ), agent **giữ nguyên ngữ cảnh thao tác** đến khi mạng yên hẳn (mặc định tối đa 8 giây, chỉnh trong *Cài đặt*). Các API đến muộn (ví dụ `setTimeout` → refetch) được gán đúng cho action gây ra nó, không bị lẫn sang thao tác kế tiếp. Đã kiểm chứng trên Chromium thật.
+- Mỗi API ghi nhận **"Gọi sau action A000x"** (cùng nhóm, trong vòng 20 giây) và thứ tự thời gian trong nhóm.
+
+### 4. Đẩy Logger++ đúng trạng thái (`Đẩy Logger++` → *Actions*)
+- **"Nạp Action + chuỗi API hệ quả (đúng thứ tự)"**: nạp mọi API ghi/xóa cùng các API hệ quả của nó, sắp theo thời gian thực tế (tạo → danh sách → chi tiết...), để từng dòng trên Logger++ mang trạng thái server sau action.
+- **"Nạp chỉ Action bị giữ lúc crawl"**: tự duyệt rồi bấm Đẩy để **gửi thật** và lấy HTTP status thật.
+- **Làm mới phiên khi đẩy** (bật mặc định, tắt được trong *Cài đặt*): `Cookie`, `Authorization`, `X-CSRF-Token`/`X-XSRF-TOKEN`... được thay bằng giá trị **mới nhất** thấy trên Proxy cho cùng host. **Chỉ thay header đã có sẵn, không thêm header mới.** Crawl dài vài giờ sẽ không còn đẩy ra hàng loạt 401.
+- Cột mới: **Mã API**, **Tên API**, **Kết quả** (`OK 200`, `Mất phiên/quyền 401`, `Lỗi server 500 (gốc 200)`...), **Làm mới phiên**. Comment Burp/Logger++ có dạng: `[theMythOfCrawl] <Đường dẫn UI> | A0007 createOrder | Tạo mới orders | ACTION giữ lúc crawl (HOLD_AT_PROXY) | sau A0003 ...`
+
+### 5. Xuất Excel `.xlsx` API Inventory (*Thêm → Xuất báo cáo → Excel API Inventory*)
+Bộ ghi XLSX tự viết, không thêm thư viện; nội dung ô luôn là chuỗi nên không có rủi ro formula injection. Các sheet:
+1. **API Inventory**: mỗi API một dòng gồm Mã API, operationId, Tên VN, Loại, Host, URL mẫu, Tham số, Content-Type, HTTP status đã thấy, Số lần gọi, Thật/Giữ, **Đường dẫn UI (dò lại trên giao diện)**, **Các bước tái hiện**, Trang chứa, Gọi sau action, NOTE. Ba cột đầu `STT | Method | Endpoint` giúp **nạp lại chính file này làm Excel chuẩn** cho lần crawl sau (template `{orderId}` khớp ID mới).
+2. **Theo thao tác UI**: từng nhóm thao tác với các API theo thứ tự (action → hệ quả).
+3. **Action (ghi-xóa)**: trạng thái lúc crawl, danh sách API hệ quả cần đẩy kèm, hướng dẫn đẩy Logger++.
+4. **API JS chưa gọi**: endpoint có trong bundle JS nhưng chưa từng được gọi, tức phần coverage còn thiếu cần đi bấm thêm.
+5. **Đối chiếu Excel gốc** (nếu có nạp Excel).
+6. **Tổng quan**.
+
+### 6. Giảm bỏ sót API: quét JS tĩnh biết cả Method
+`StaticJsScanner` nhận diện thêm: `axios.get/post(...)`, `this.http.put<T>(...)`, `$http.delete(...)`, `fetch(url, {method})` (kể cả `headers:{...}` lồng nhau), object `{url, method}` / `{method, url}`, `xhr.open("DELETE", url)`, `$.getJSON`, path ghép chuỗi `'/api/orders/' + id` → `{id}`, path tương đối ghép với `baseURL`. Bỏ qua các getter kiểu `map.get('key')` và `headers.get('Content-Type')`. Endpoint chưa từng được gọi hiện trong thư mục **"API trong JS chưa được gọi"** trên Cây và trong sheet Excel tương ứng.
+
+### Quy trình đề xuất khi không có Excel chuẩn
+1. Chọn Playbook (A) *Crawl chỉ đọc GET* hoặc (B) *Chặn duyệt POST/PUT/PATCH/DELETE*, rồi bấm **Bắt đầu Auto**. Có thể bấm thêm các form quan trọng bằng tay ở chế độ *Capture*.
+2. Mở thư mục **"API trong JS chưa được gọi"** trên Cây để tìm màn hình còn sót và bấm bổ sung.
+3. **Thêm → Xuất báo cáo → Excel API Inventory** (lưu file, có thể nạp lại làm checklist cho vòng sau).
+4. Tab **Đẩy Logger++** → *Actions* → **Nạp Action + chuỗi API hệ quả**, duyệt từng dòng rồi bấm **Đẩy**. Kiểm tra cột **Kết quả = OK 2xx**; dòng nào `Mất phiên 401` thì đăng nhập lại trên trình duyệt (phiên mới sẽ tự được dùng) rồi *Đặt lại 'Chờ đẩy'* và đẩy lại.
 
 ---
 
@@ -49,16 +94,17 @@ Burp Suite Montoya API extension (**Java `--release 17`**, **zero external runti
 
 - `dist/theMythOfCrawl-crawler.jar` — File Extension `.jar` đã build sẵn để nạp vào Burp Suite.
 - `lib/montoya-api.jar` — PortSwigger Burp Montoya API (`2025.12`) phục vụ biên dịch.
-- `src/main/resources/` — `crawler-agent.js`, `version.properties` (`version=V_1.0_beta`), và `fonts/` (`BeVietnamPro-*.ttf`, `JetBrainsMono-*.ttf`).
+- `src/main/resources/` — `crawler-agent.js`, `version.properties` (`version=V_1.2_beta`), và `fonts/` (`BeVietnamPro-*.ttf`, `JetBrainsMono-*.ttf`).
 - `src/main/java/com/mythofcrawl/crawler/`:
-  - `core/` — Lõi thuần Java (`core/sync/`, `core/guardrail/`, `core/auth/`, `core/tree/`).
+  - `core/` — Lõi thuần Java (`core/sync/`, `core/guardrail/`, `core/auth/`, `core/tree/`, `core/naming/`).
   - `bridge/` — Cầu nối `UiHost`, `BurpUiHost`, `HeadlessUiHost`.
   - `ui/` — Hệ thống giao diện (`ui/theme/`, `ui/kit/`, `ui/workspace/`, `ui/dialogs/`, `CrawlerTabPanel`, `PushLedgerPanel`, `BurpSettingsPanel`).
   - `excel/`, `model/`, `proxy/` — Bộ khớp Excel `{placeholder}`, mô hình dữ liệu, Proxy/Control Plane & Logger++ Extender Push.
 - `src/test/java/com/mythofcrawl/crawler/`:
   - `BlueprintGuardTests.java` — Kiểm thử tự động 7 Luật Kiến trúc Cứng, WCAG AA Contrast Matrix, Guardrail Engine, 0ms Push Auto-Expand, và xuất ảnh chụp giao diện Headless Light/Dark PNG (`build/visual-snapshots/`).
-  - `CrawlerUnitTests.java` (16 nhóm unit test lõi) & `DeepCrawlerTests.java` (15 nhóm test tích hợp Montoya API).
-- `build.ps1` — Biên dịch `--release 17 -Xlint:unchecked,deprecation`, chạy đủ 3 bộ test (`CrawlerUnitTests`, `DeepCrawlerTests`, `BlueprintGuardTests`) trước khi đóng gói `dist/theMythOfCrawl-crawler.jar`.
+  - `CrawlerUnitTests.java` (16 nhóm unit test lõi) & `DeepCrawlerTests.java` (18 nhóm test tích hợp Montoya API).
+  - `InventoryUpgradeTests.java` (V_1.2): đặt tên API, mã Inventory, ghi nhận Action bị giữ và trả slot in-flight, chuỗi cascade, đẩy Logger++ (thứ tự, làm mới phiên, kết quả), xuất `.xlsx` rồi nạp lại làm Excel chuẩn, quét JS theo method.
+- `build.ps1` (Windows) / `build.sh` (Linux/macOS) — Biên dịch `--release 17 -Xlint:unchecked,deprecation`, chạy đủ 4 bộ test (`CrawlerUnitTests`, `DeepCrawlerTests`, `BlueprintGuardTests`, `InventoryUpgradeTests`) trước khi đóng gói `dist/theMythOfCrawl-crawler.jar`.
 - `scripts/release-guard.ps1` — Chốt chặn phát hành bất biến (**Immutable Release Guard**) đọc `version.properties`, từ chối ghi đè hoặc xóa git tag/release đã tồn tại.
 
 ---
@@ -71,5 +117,7 @@ Yêu cầu **JDK 17 trở lên**:
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\release-guard.ps1 -Action check -RequireJar
 ```
+
+Trên Linux/macOS: `./build.sh` (hoặc `./build.sh --no-jar` để chỉ biên dịch + chạy test).
 
 Script `build.ps1` sẽ biên dịch toàn bộ mã nguồn và chạy `CrawlerUnitTests`, `DeepCrawlerTests`, `BlueprintGuardTests` (bao gồm kiểm tra 7 Luật và kết xuất ảnh chụp PNG Light/Dark tại `build\visual-snapshots\`); chỉ khi tất cả đều pass mới đóng gói `dist\theMythOfCrawl-crawler.jar`.

@@ -8,6 +8,7 @@ import burp.api.montoya.proxy.http.InterceptedRequest;
 import burp.api.montoya.proxy.http.ProxyRequestHandler;
 import burp.api.montoya.proxy.http.ProxyRequestReceivedAction;
 import burp.api.montoya.proxy.http.ProxyRequestToBeSentAction;
+import com.mythofcrawl.crawler.core.auth.SessionHeaderTracker;
 import com.mythofcrawl.crawler.core.guardrail.ActionGateAuditLog;
 import com.mythofcrawl.crawler.core.guardrail.GuardrailMode;
 import com.mythofcrawl.crawler.core.guardrail.HttpEncodingGuard;
@@ -35,6 +36,15 @@ import java.util.function.Supplier;
  */
 public final class ControlPlaneHandler implements ProxyRequestHandler {
 
+    /** Receives requests that the Action Guardrail kept away from the server, so they become reviewable APIs. */
+    @FunctionalInterface
+    public interface HeldCaptureSink {
+        void onHeld(HttpRequest request, CrawlState.ActionContextSnapshot ctx, CrawlState.Status statusAtHold,
+                    String holdMode, String reason);
+    }
+
+    private static final int MAX_ECHO_BODY_BYTES = 64 * 1024;
+
     private final CrawlConfig config;
     private final CrawlState state;
     private final int localControlPort;
@@ -46,6 +56,8 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
     private volatile String localControlToken = "";
     private volatile Supplier<String> uiActionSupplier;
     private volatile ChangesBatch changesBatch;
+    private volatile HeldCaptureSink heldCaptureSink;
+    private volatile SessionHeaderTracker sessionTracker;
 
     public ControlPlaneHandler(CrawlConfig config, CrawlState state, int localControlPort) {
         this.config = config;
@@ -65,6 +77,14 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
         this.auditLog = auditLog;
         this.localControlToken = localControlToken != null ? localControlToken : "";
         this.uiActionSupplier = uiActionSupplier;
+    }
+
+    public void setSessionTracker(SessionHeaderTracker tracker) {
+        this.sessionTracker = tracker;
+    }
+
+    public void setHeldCaptureSink(HeldCaptureSink sink) {
+        this.heldCaptureSink = sink;
     }
 
     public void setChangesBatch(ChangesBatch changesBatch) {
@@ -96,6 +116,7 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
         }
 
         if (svc != null && isTargetOrReplayHost(svc.host())) {
+            observeSessionHeaders(interceptedRequest, svc.host());
             String referer = interceptedRequest.headerValue("Referer");
             if (st == CrawlState.Status.RUNNING
                 && config.isAllowAutoRequests()
@@ -156,11 +177,15 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
                     if (changesBatch != null) {
                         changesBatch.markDirty();
                     }
+                    releaseBoundContext(interceptedRequest.messageId());
+                    recordHeld(activeRequest, ctx, st, decision.effectiveMode.name(), decision.reason, svc.host());
                     String holdPath = "/__myth_crawl/virtual_hold?method=" + urlEncode(reqMethod)
                         + "&endpoint=" + urlEncode(reqPath)
                         + "&reason=" + urlEncode(HttpEncodingGuard.asciiSafe(decision.reason));
                     HttpService localService = HttpService.httpService("127.0.0.1", localControlPort, false);
-                    HttpRequest localReq = buildHttp11ControlRequest(interceptedRequest, localService, holdPath, true);
+                    // Forward small JSON bodies so the virtual 200 can echo them (keeps SPA success flow alive)
+                    boolean echoBody = config.isSmartVirtualEcho() && isSmallJsonBody(interceptedRequest);
+                    HttpRequest localReq = buildHttp11ControlRequest(interceptedRequest, localService, holdPath, !echoBody);
                     if (localControlToken != null && !localControlToken.isEmpty()) {
                         localReq = localReq.withUpdatedHeader("X-Myth-Token", localControlToken);
                     }
@@ -180,6 +205,8 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
                         branchPath, svc.host(), reqMethod, reqPath, rawBytes,
                         decision.reason, ruleName, ProxyInterceptQueue.DEFAULT_TIMEOUT_MS);
                     if (res.action == ProxyInterceptQueue.ResolutionAction.DROP) {
+                        releaseBoundContext(interceptedRequest.messageId());
+                        recordHeld(activeRequest, ctx, st, "DROP", res.note, svc.host());
                         if (auditLog != null) {
                             auditLog.record(ActionGateAuditLog.Outcome.DROP,
                                 branchPath, svc.host(), reqMethod, reqPath, uiAction,
@@ -188,6 +215,11 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
                         return ProxyRequestReceivedAction.drop();
                     }
                     if (res.action == ProxyInterceptQueue.ResolutionAction.SAVE_DRAFT) {
+                        releaseBoundContext(interceptedRequest.messageId());
+                        HttpRequest draft = (res.editedRawBytes != null && res.editedRawBytes.length > 0)
+                            ? HttpRequest.httpRequest(svc, ByteArray.byteArray(res.editedRawBytes))
+                            : activeRequest;
+                        recordHeld(draft, ctx, st, "SAVE_DRAFT", res.note, svc.host());
                         if (auditLog != null) {
                             auditLog.record(ActionGateAuditLog.Outcome.SAVE_DRAFT,
                                 branchPath, svc.host(), reqMethod, reqPath, uiAction,
@@ -243,6 +275,54 @@ public final class ControlPlaneHandler implements ProxyRequestHandler {
             return ProxyRequestReceivedAction.doNotIntercept(localReq);
         }
         return ProxyRequestReceivedAction.continueWith(interceptedRequest);
+    }
+
+    private void observeSessionHeaders(InterceptedRequest req, String host) {
+        SessionHeaderTracker tracker = this.sessionTracker;
+        if (tracker == null || isLoopbackHost(host)) {
+            return;
+        }
+        try {
+            for (HttpHeader h : req.headers()) {
+                if (SessionHeaderTracker.isTracked(h.name())) {
+                    tracker.observe(host, h.name(), h.value());
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Held/dropped requests never get a target response: release their in-flight slot immediately. */
+    private void releaseBoundContext(int messageId) {
+        try {
+            state.consumeMessageFullContext(messageId);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void recordHeld(HttpRequest request, CrawlState.ActionContextSnapshot ctx, CrawlState.Status st,
+                            String mode, String reason, String host) {
+        HeldCaptureSink sink = this.heldCaptureSink;
+        if (sink == null || request == null || host == null || isLoopbackHost(host) || !config.isHostAllowed(host)) {
+            return;
+        }
+        try {
+            sink.onHeld(request, ctx, st, mode, reason != null ? reason : "");
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static boolean isSmallJsonBody(InterceptedRequest req) {
+        try {
+            int len = req.body() != null ? req.body().length() : 0;
+            if (len <= 0 || len > MAX_ECHO_BODY_BYTES) {
+                return false;
+            }
+            String ct = req.headerValue("Content-Type");
+            return ct != null && ct.toLowerCase(java.util.Locale.ROOT).contains("json");
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     private boolean isTargetOrReplayHost(String host) {

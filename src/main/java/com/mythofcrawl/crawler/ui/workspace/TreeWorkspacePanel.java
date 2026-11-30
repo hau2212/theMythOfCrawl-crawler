@@ -594,6 +594,8 @@ public final class TreeWorkspacePanel extends JPanel {
             tblApis.getColumnModel().getColumn(3).setPreferredWidth(180);
             tblApis.getColumnModel().getColumn(4).setPreferredWidth(120);
             tblApis.getColumnModel().getColumn(5).setPreferredWidth(85);
+            tblApis.getColumnModel().getColumn(6).setPreferredWidth(56);
+            tblApis.getColumnModel().getColumn(7).setPreferredWidth(200);
         }
 
         tblApis.getSelectionModel().addListSelectionListener(e -> {
@@ -916,6 +918,45 @@ public final class TreeWorkspacePanel extends JPanel {
                 totalItems += Math.max(1, callCount);
             }
 
+            // 3a. Coverage gap: endpoints present in JS bundles but never called at runtime
+            List<com.mythofcrawl.crawler.core.naming.ApiCatalog.Hint> gaps =
+                state.getActionGroups().getCatalog().unobservedHints();
+            if (!gaps.isEmpty() && focusBranchPath.isEmpty()) {
+                DefaultMutableTreeNode gapFolder = new DefaultMutableTreeNode(
+                    new ThemedTree.NodeWrapper(
+                        ThemedTree.NodeKind.GHOSTS,
+                        "gaps-root",
+                        "API trong JS chưa được gọi",
+                        gaps.size() + " cần kích hoạt",
+                        NodeTypeCatalog.GHOST.iconKey,
+                        String.valueOf(gaps.size()),
+                        Theme.Token.WARNING,
+                        1,
+                        null
+                    ));
+                for (com.mythofcrawl.crawler.core.naming.ApiCatalog.Hint h : gaps) {
+                    String label = (h.method.isEmpty() ? "?" : h.method) + " " + h.template;
+                    if (!q.isEmpty() && !(label + " " + h.source).toLowerCase(Locale.ROOT).contains(q)) {
+                        continue;
+                    }
+                    gapFolder.add(new DefaultMutableTreeNode(
+                        new ThemedTree.NodeWrapper(
+                            ThemedTree.NodeKind.GHOSTS,
+                            "gap-" + label,
+                            label,
+                            h.source,
+                            NodeTypeCatalog.GHOST.iconKey,
+                            "CHƯA GỌI",
+                            Theme.Token.WARNING,
+                            2,
+                            label
+                        )));
+                }
+                if (gapFolder.getChildCount() > 0) {
+                    rootNode.add(gapFolder);
+                }
+            }
+
             // 3. Static JS Ghost endpoints
             List<String> ghosts = state.getDiscoveredJsEndpoints();
             if (!ghosts.isEmpty() && focusBranchPath.isEmpty()) {
@@ -1135,18 +1176,21 @@ public final class TreeWorkspacePanel extends JPanel {
                     }
                     String m = call.capture.method;
                     String path = call.displayPath();
-                    if (!matchesSelectedBranchAndFilter(g.actionPath, m, path + " " + g.actionPath, q)) {
+                    String hay = path + " " + g.actionPath + " " + call.getApiCode() + " " + call.getOperationId()
+                        + " " + call.getApiNameVi() + " " + call.getSemanticTemplate() + (call.isHeld() ? " giữ held" : "");
+                    if (!matchesSelectedBranchAndFilter(g.actionPath, m, hay, q)) {
                         continue;
                     }
                     int st = call.capture.statusCode;
-                    String statusTxt = st > 0 ? ("HTTP " + st) : "CAPTURED";
+                    String statusTxt = call.isHeld() ? ("GIỮ " + call.capture.holdMode)
+                        : (st > 0 ? ("HTTP " + st) : "CAPTURED");
                     out.add(new DisplayRow(
                         m,
                         path,
                         st,
                         g.actionPath,
                         statusTxt,
-                        Theme.forStatusToken(st),
+                        call.isHeld() ? Theme.Token.PENDING : Theme.forStatusToken(st),
                         null,
                         call
                     ));
@@ -1425,7 +1469,8 @@ public final class TreeWorkspacePanel extends JPanel {
     }
 
     private static final class ApiRowsTableModel extends AbstractTableModel {
-        private static final String[] COLS = {"Method", "Endpoint / Path", "Status", "Nhánh hành động", "Trạng thái", "Params"};
+        private static final String[] COLS = {"Method", "Endpoint / Path", "Status", "Nhánh hành động", "Trạng thái", "Params",
+            "Mã API", "Tên API"};
         private List<DisplayRow> rows = new ArrayList<>();
 
         void setRows(List<DisplayRow> rows) {
@@ -1451,6 +1496,9 @@ public final class TreeWorkspacePanel extends JPanel {
                 case 3: return r.branchPath;
                 case 4: return r.badgeText;
                 case 5: return r.call != null && r.call.capture != null ? Integer.valueOf(r.call.capture.paramCount()) : Integer.valueOf(0);
+                case 6: return r.call != null && !r.call.getApiCode().isEmpty() ? r.call.getApiCode() : "-";
+                case 7: return r.call != null ? (r.call.getOperationId() + " - " + r.call.getApiNameVi()
+                    + (r.call.getCausedByLabel().isEmpty() ? "" : "  (sau " + r.call.getCausedByLabel() + ")")) : "";
                 default: return "";
             }
         }

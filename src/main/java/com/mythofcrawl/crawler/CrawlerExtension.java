@@ -5,6 +5,7 @@ import burp.api.montoya.MontoyaApi;
 import burp.api.montoya.extension.ExtensionUnloadingHandler;
 import com.mythofcrawl.crawler.bridge.BurpUiHost;
 import com.mythofcrawl.crawler.core.auth.RoleStore;
+import com.mythofcrawl.crawler.core.auth.SessionHeaderTracker;
 import com.mythofcrawl.crawler.core.guardrail.ActionGateAuditLog;
 import com.mythofcrawl.crawler.core.guardrail.LiveIdPool;
 import com.mythofcrawl.crawler.core.guardrail.PolicyLedger;
@@ -53,6 +54,7 @@ public final class CrawlerExtension implements BurpExtension, ExtensionUnloading
     private LiveIdPool liveIdPool;
     private ProducerRecreateEngine producerEngine;
     private RoleStore roleStore;
+    private final SessionHeaderTracker sessionTracker = new SessionHeaderTracker();
     private DuplicateLineageTracker lineageTracker;
     private VisualClusterStore visualClusterStore;
     private LocalControlServer controlServer;
@@ -144,6 +146,7 @@ public final class CrawlerExtension implements BurpExtension, ExtensionUnloading
                 controlServer::getLatestUiAction
             );
             reqHandler.setChangesBatch(changesBatch);
+            reqHandler.setSessionTracker(sessionTracker);
             respHandler = new HtmlAgentInjector(
                 api,
                 config,
@@ -155,6 +158,7 @@ public final class CrawlerExtension implements BurpExtension, ExtensionUnloading
                 unifiedLogger
             );
             respHandler.setLiveIdPool(liveIdPool);
+            reqHandler.setHeldCaptureSink(respHandler::recordHeldRequest);
 
             wsHandler = new WebSocketCaptureHandler(
                 config,
@@ -194,6 +198,7 @@ public final class CrawlerExtension implements BurpExtension, ExtensionUnloading
                 },
                 unifiedLogger
             );
+            this.pushManager.setSessionTracker(sessionTracker);
             api.http().registerHttpHandler(this.pushManager);
 
             Runnable savePrefs = this::persistPreferences;

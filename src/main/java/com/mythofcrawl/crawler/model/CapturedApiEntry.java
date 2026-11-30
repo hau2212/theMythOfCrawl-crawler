@@ -43,8 +43,18 @@ public final class CapturedApiEntry {
     public final String responseSha256;
     public final boolean requestTruncated;
     public final boolean responseTruncated;
+    /** Request Content-Type header ("" when absent). */
+    public final String requestContentType;
+    /**
+     * Guardrail mode that kept this request away from the target server (HOLD_AT_PROXY, LOCK_2XX,
+     * SAVE_DRAFT, DROP...). Empty for real round-trips. Held entries carry the full original request
+     * bytes and a 0 status so they can be reviewed and later replayed explicitly (Extender -> Logger++).
+     */
+    public final String holdMode;
 
     private final HttpRequestResponse tempFileStore;
+    /** Lossless temp-file copy of a held request (no response exists), used for explicit replay. */
+    private volatile HttpRequest heldRequestStore;
 
     public CapturedApiEntry(
         String stt,
@@ -88,6 +98,32 @@ public final class CapturedApiEntry {
         HttpMode httpMode,
         String responseSha256
     ) {
+        this(stt, method, fullUrl, requestPathWithQuery, host, port, https, actionPath,
+            requestBytes, responseBytes, statusCode, responseLength, paramKeys, capturedAtMillis,
+            tempFileStore, httpMode, responseSha256, "", "");
+    }
+
+    public CapturedApiEntry(
+        String stt,
+        String method,
+        String fullUrl,
+        String requestPathWithQuery,
+        String host,
+        int port,
+        boolean https,
+        String actionPath,
+        byte[] requestBytes,
+        byte[] responseBytes,
+        int statusCode,
+        int responseLength,
+        Set<String> paramKeys,
+        long capturedAtMillis,
+        HttpRequestResponse tempFileStore,
+        HttpMode httpMode,
+        String responseSha256,
+        String requestContentType,
+        String holdMode
+    ) {
         this.stt = stt;
         this.method = method;
         this.fullUrl = fullUrl;
@@ -117,6 +153,18 @@ public final class CapturedApiEntry {
         this.tempFileStore = tempFileStore;
         this.httpMode = httpMode != null ? httpMode : HttpMode.AUTO;
         this.responseSha256 = responseSha256 != null ? responseSha256 : "";
+        this.requestContentType = requestContentType != null ? requestContentType : "";
+        this.holdMode = holdMode != null ? holdMode.trim() : "";
+    }
+
+    /** True when this request never reached the server during crawl (held/drafted by the Action Guardrail). */
+    public boolean isHeld() {
+        return !holdMode.isEmpty();
+    }
+
+    /** Human status: "HTTP 200" or "GIỮ (HOLD_AT_PROXY)". */
+    public String statusLabel() {
+        return isHeld() ? ("GIỮ (" + holdMode + ")") : String.valueOf(statusCode);
     }
 
     public boolean hasTempFileBacking() {
@@ -127,9 +175,22 @@ public final class CapturedApiEntry {
         return httpMode;
     }
 
+    /** Attaches a lossless (temp-file backed) copy of a held request so >256 KB bodies replay intact. */
+    public void attachHeldRequestStore(HttpRequest request) {
+        this.heldRequestStore = request;
+    }
+
+    public boolean hasLosslessRequest() {
+        return tempFileStore != null || heldRequestStore != null || !requestTruncated;
+    }
+
     public HttpRequest toMontoyaRequest(HttpService fallbackService) {
         if (tempFileStore != null && tempFileStore.request() != null) {
             return tempFileStore.request();
+        }
+        HttpRequest held = heldRequestStore;
+        if (held != null) {
+            return held;
         }
         HttpService svc = fallbackService != null
             ? fallbackService

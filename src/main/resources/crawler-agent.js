@@ -24,6 +24,19 @@
   var domObserverStarted = false;
   var swBypassAttempted = false;
   var seenStateSimHashes = new Map(); // generalizedRouteKey -> Array<[hi, lo]>
+  // Cascade tracking: state-changing requests (POST/PUT/PATCH/DELETE or held actions) and the last time any
+  // network request started, so the settle phase can wait for follow-up APIs (refetch, detail, toast polling).
+  var mutationSeq = 0;
+  var lastMutationAt = 0;
+  var lastNetStartAt = 0;
+  function noteNetStart(method) {
+    lastNetStartAt = Date.now();
+    var m = String(method || "GET").toUpperCase();
+    if (m !== "GET" && m !== "HEAD" && m !== "OPTIONS") {
+      mutationSeq++;
+      lastMutationAt = lastNetStartAt;
+    }
+  }
 
   var INTERACTIVE_TYPES = {
     click: 1, mousedown: 1, mouseup: 1, pointerdown: 1, pointerup: 1,
@@ -200,6 +213,8 @@
         try {
           win.__mythProxyHoldCount = (win.__mythProxyHoldCount || 0) + 1;
           win.__mythLastProxyHoldAt = Date.now();
+          mutationSeq++;
+          lastMutationAt = Date.now();
           if (typeof updateBadge === "function") {
             updateBadge("Giữ tại Proxy (" + win.__mythProxyHoldCount + " chờ duyệt)", "#0369a1");
           }
@@ -271,7 +286,13 @@
           var urlStr = typeof input === "string" ? input : (input && input.url ? input.url : "");
           var isControl = urlStr.indexOf(CONTROL + "/") >= 0;
           var callArgs = isControl ? arguments : attachMythCtxToFetchArgs(arguments);
-          if (!isControl) pendingNet++;
+          if (!isControl) {
+            pendingNet++;
+            try {
+              var fInit = arguments.length > 1 && arguments[1] && typeof arguments[1] === "object" ? arguments[1] : null;
+              noteNetStart((fInit && fInit.method) || (input && typeof input === "object" && input.method) || "GET");
+            } catch (e) { noteNetStart("GET"); }
+          }
           return wOrigFetch.apply(this, callArgs).then(
             function (res) {
               if (!isControl) {
@@ -306,6 +327,7 @@
         var origSend = win.XMLHttpRequest.prototype.send;
         win.XMLHttpRequest.prototype.open = function (m, u) {
           this.__mythUrl = u || "";
+          this.__mythMethod = m || "GET";
           this.__mythSameOrigin = isSameOriginApiUrl(String(u || ""));
           return origOpen.apply(this, arguments);
         };
@@ -317,6 +339,7 @@
               try { self.setRequestHeader("X-Myth-Ctx", String(activeContextId)); } catch (e) {}
             }
             pendingNet++;
+            noteNetStart(self.__mythMethod);
             self.addEventListener("loadend", function () {
               pendingNet = Math.max(0, pendingNet - 1);
               try {
@@ -348,6 +371,7 @@
         win.navigator.sendBeacon = function (u) {
           if (typeof u === "string" && u.indexOf(CONTROL + "/") < 0 && u.indexOf(location.origin) === 0) {
             pendingNet++;
+            lastNetStartAt = Date.now();
             setTimeout(function () { pendingNet = Math.max(0, pendingNet - 1); }, 350);
           }
           return origBeacon.apply(win.navigator, arguments);
@@ -678,8 +702,11 @@
     return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
 
-  async function waitForNetworkSettle(minWaitMs, maxWaitMs, quietWindowMs) {
+  async function waitForNetworkSettle(minWaitMs, maxWaitMs, quietWindowMs, baselineMutationSeq) {
     var start = Date.now();
+    // The action's request usually fires synchronously inside the click handler, i.e. BEFORE this wait starts,
+    // so callers pass the mutation counter captured right before triggering the action.
+    var startMutationSeq = typeof baselineMutationSeq === "number" ? baselineMutationSeq : mutationSeq;
     var quietMs = quietWindowMs || 180;
     var capMs = maxWaitMs || 3200;
     await sleep(Math.max(180, minWaitMs || 550));
@@ -692,6 +719,27 @@
         }
       }
       await sleep(90);
+    }
+    // Cascade phase: this action sent a state-changing request (or one was held at Proxy). SPAs typically
+    // chain follow-up calls (list refetch, detail load, counters, notifications) after the success handler,
+    // sometimes behind debounce/timers. Keep the SAME action context open until the network has been fully
+    // quiet for a longer window, so those APIs are attributed to this action instead of leaking to the next.
+    var cascadeCap = (currentConfig && typeof currentConfig.cascadeSettleMs === "number")
+      ? currentConfig.cascadeSettleMs : 8000;
+    if (mutationSeq !== startMutationSeq && cascadeCap > 0) {
+      // Long enough to catch success-handler timers (toast -> setTimeout -> refetch), bounded by cascadeCap
+      var cascadeQuiet = Math.max(quietMs, Math.min(4000, Math.max(900, Math.round(cascadeCap * 0.4))));
+      var cascadeStart = Date.now();
+      try { updateBadge("Chờ API hệ quả sau action...", "#7c3aed"); } catch (e) {}
+      while (Date.now() - cascadeStart < cascadeCap) {
+        var now = Date.now();
+        var netQuiet = pendingNet <= 0 && (now - lastNetStartAt) >= cascadeQuiet;
+        var domQuiet2 = (now - lastDomMutationAt) >= Math.min(cascadeQuiet, 600);
+        if (netQuiet && domQuiet2 && (now - lastMutationAt) >= cascadeQuiet) {
+          break;
+        }
+        await sleep(120);
+      }
     }
   }
 
@@ -3162,6 +3210,7 @@
           targetEl.scrollIntoView({ block: "center", inline: "center" });
         } catch (e) {}
 
+        var mutationBaseline = mutationSeq;
         try {
           await triggerElementAction(targetEl, targetInfo, {
             selectOptIdx: targetItem._selectOptIdx,
@@ -3169,7 +3218,7 @@
           });
         } catch (e) {}
 
-        await waitForNetworkSettle(freshState.actionWaitMs || 550, 3200, 180);
+        await waitForNetworkSettle(freshState.actionWaitMs || 550, 3200, 180, mutationBaseline);
 
         var postCaptcha = detectCaptchaOrChallenge();
         if (postCaptcha) {

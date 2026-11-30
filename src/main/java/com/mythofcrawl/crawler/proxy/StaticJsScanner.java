@@ -47,6 +47,39 @@ public final class StaticJsScanner {
     private static final Pattern GRAPHQL_OP_DEF = Pattern.compile(
         "\\b(query|mutation|subscription)\\s+([A-Za-z_][A-Za-z0-9_]{2,48})\\s*[({]");
 
+    // axios.get("/x"), http.post<T>(`/x/${id}`), $http.put('x'), api.delete("..."), ky.patch(...)
+    private static final Pattern HTTP_VERB_CALL = Pattern.compile(
+        "([A-Za-z_$][\\w$]*)\\s*\\.(get|post|put|patch|delete|del|head)\\s*(?:<[^>()]{0,80}>)?\\s*\\(\\s*[\"'`]([^\"'`\\s]{1,200})[\"'`](\\s*\\+)?");
+
+    private static final Pattern HTTP_CLIENT_RECEIVER = Pattern.compile(
+        "(?i).*(axios|http|api|client|request|req|service|svc|fetch|ky|ajax|rest|instance|\\$http|backend|gateway).*");
+
+    // fetch("/x", { method: "POST" ... })
+    private static final Pattern FETCH_WITH_METHOD = Pattern.compile(
+        "\\bfetch\\s*\\(\\s*[\"'`]([^\"'`\\s]{1,200})[\"'`]\\s*,\\s*\\{(?:[^{}]|\\{[^{}]{0,200}\\}){0,400}?\\bmethod\\s*:\\s*[\"'`]([A-Za-z]{3,7})[\"'`]");
+
+    // plain fetch("/x") / $.getJSON("/x") / $.ajax("/x") without explicit verb
+    private static final Pattern FETCH_PLAIN = Pattern.compile(
+        "(?:\\bfetch|\\$\\.getJSON|\\$\\.ajax|\\bnew\\s+Request|\\bnew\\s+EventSource)\\s*\\(\\s*[\"'`]([^\"'`\\s]{1,200})[\"'`]");
+
+    // { url: "/x", method: "post" } and { method: "DELETE", url: "/x" } (axios/jQuery/umi-request/ofetch configs)
+    private static final Pattern OBJ_URL_THEN_METHOD = Pattern.compile(
+        "\\b(?:url|path|endpoint)\\s*:\\s*[\"'`]([^\"'`\\s]{1,200})[\"'`][^{};]{0,240}?\\b(?:method|type)\\s*:\\s*[\"'`]([A-Za-z]{3,7})[\"'`]");
+    private static final Pattern OBJ_METHOD_THEN_URL = Pattern.compile(
+        "\\b(?:method|type)\\s*:\\s*[\"'`]([A-Za-z]{3,7})[\"'`][^{};]{0,240}?\\b(?:url|path|endpoint)\\s*:\\s*[\"'`]([^\"'`\\s]{1,200})[\"'`]");
+
+    // xhr.open("POST", "/x")
+    private static final Pattern XHR_OPEN = Pattern.compile(
+        "\\.open\\s*\\(\\s*[\"'`](GET|POST|PUT|PATCH|DELETE|HEAD)[\"'`]\\s*,\\s*[\"'`]([^\"'`\\s]{1,200})[\"'`]",
+        Pattern.CASE_INSENSITIVE);
+
+    // axios.create({ baseURL: "https://api.x.com/v1" }) / baseUrl: "/api"
+    private static final Pattern BASE_URL = Pattern.compile(
+        "\\b(?:baseURL|baseUrl|BASE_URL|apiBase|API_BASE|apiUrl|API_URL|apiPrefix|API_PREFIX)\\s*[:=]\\s*[\"'`]([^\"'`\\s]{1,160})[\"'`]");
+
+    private static final java.util.Set<String> HTTP_VERBS = new java.util.HashSet<>(
+        java.util.List.of("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"));
+
     private static final Pattern STATIC_NOISE = Pattern.compile(
         ".*\\.(png|jpe?g|gif|svg|ico|webp|css|scss|less|woff2?|ttf|eot|map|mp4|mp3|pdf)$",
         Pattern.CASE_INSENSITIVE);
@@ -64,6 +97,8 @@ public final class StaticJsScanner {
     private final Object templateLock = new Object();
     // routeTemplate -> sourceJsUrl
     private final Map<String, String> pendingParameterizedRoutes = new LinkedHashMap<>();
+    // API base paths seen in client configs (e.g. "/api/v2"), used to anchor relative call sites
+    private final java.util.Set<String> knownBasePaths = java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<>());
 
     public StaticJsScanner(CrawlConfig config, CrawlState state, ExcelSpecMatcher matcher) {
         this.config = config;
@@ -215,6 +250,11 @@ public final class StaticJsScanner {
                 }
             }
 
+            // 3b. HTTP client call sites with explicit verbs, fetch/XHR, request config objects, base URLs
+            if (scanHttpCallSites(jsBody, origin, shortName)) {
+                changed = true;
+            }
+
             // 4. Extract GraphQL operation definitions embedded in JS bundles
             if (jsBody.contains("query ") || jsBody.contains("mutation ") || jsBody.contains("subscription ")) {
                 Matcher gm = GRAPHQL_OP_DEF.matcher(jsBody);
@@ -234,6 +274,172 @@ public final class StaticJsScanner {
         }
     }
 
+    /**
+     * Extracts endpoints together with their HTTP verb from client call sites (axios/fetch/XHR/jQuery/Angular
+     * HttpClient/config objects) and registers them as inventory hints, so endpoints that exist in the bundle
+     * but were never triggered at runtime show up as a coverage gap instead of being silently missed.
+     */
+    boolean scanHttpCallSites(String jsBody, String origin, String shortName) {
+        boolean changed = false;
+        Matcher bm = BASE_URL.matcher(jsBody);
+        int bCount = 0;
+        while (bm.find() && bCount < 20) {
+            String base = toPathPart(bm.group(1));
+            if (base != null && base.length() > 1 && base.length() < 80 && !base.contains("${")) {
+                knownBasePaths.add(base.endsWith("/") ? base.substring(0, base.length() - 1) : base);
+                bCount++;
+            }
+        }
+        int budget = 1500;
+        Matcher vm = HTTP_VERB_CALL.matcher(jsBody);
+        while (vm.find() && budget-- > 0) {
+            String receiver = vm.group(1);
+            String verb = vm.group(2).toUpperCase(Locale.ROOT);
+            if ("DEL".equals(verb)) {
+                verb = "DELETE";
+            }
+            String url = vm.group(3);
+            boolean concatenated = vm.group(4) != null;
+            if (concatenated && url.endsWith("/")) {
+                url = url + "{id}"; // '/api/orders/' + id
+            }
+            // Bare words (".get('key')") only count when the receiver looks like an HTTP client
+            boolean clientReceiver = HTTP_CLIENT_RECEIVER.matcher(receiver).matches();
+            // Minified axios instance ("c.get('orders')") next to a known baseURL: accept plural/kebab resources
+            boolean minifiedClient = receiver.length() <= 2 && !knownBasePaths.isEmpty()
+                && url.matches("[a-z][a-z0-9-]{3,40}") && (url.endsWith("s") || url.contains("-"));
+            if (!url.contains("/") && !clientReceiver && !minifiedClient) {
+                continue;
+            }
+            if (("GET".equals(verb) || "DELETE".equals(verb)) && !url.contains("/") && isMapLikeReceiver(receiver)) {
+                continue;
+            }
+            changed |= registerCallSite(verb, url, origin, shortName, true);
+        }
+        Matcher fm = FETCH_WITH_METHOD.matcher(jsBody);
+        while (fm.find() && budget-- > 0) {
+            changed |= registerCallSite(fm.group(2).toUpperCase(Locale.ROOT), fm.group(1), origin, shortName, false);
+        }
+        Matcher pm = FETCH_PLAIN.matcher(jsBody);
+        while (pm.find() && budget-- > 0) {
+            changed |= registerCallSite("", pm.group(1), origin, shortName, false);
+        }
+        Matcher om = OBJ_URL_THEN_METHOD.matcher(jsBody);
+        while (om.find() && budget-- > 0) {
+            changed |= registerCallSite(om.group(2).toUpperCase(Locale.ROOT), om.group(1), origin, shortName, true);
+        }
+        Matcher om2 = OBJ_METHOD_THEN_URL.matcher(jsBody);
+        while (om2.find() && budget-- > 0) {
+            changed |= registerCallSite(om2.group(1).toUpperCase(Locale.ROOT), om2.group(2), origin, shortName, true);
+        }
+        Matcher xm = XHR_OPEN.matcher(jsBody);
+        while (xm.find() && budget-- > 0) {
+            changed |= registerCallSite(xm.group(1).toUpperCase(Locale.ROOT), xm.group(2), origin, shortName, false);
+        }
+        return changed;
+    }
+
+    private boolean registerCallSite(String verb, String rawUrl, String origin, String shortName, boolean strictShape) {
+        if (rawUrl == null) {
+            return false;
+        }
+        String method = HTTP_VERBS.contains(verb) ? verb : "";
+        if (!verb.isEmpty() && method.isEmpty()) {
+            return false; // e.g. type: "text" in a non-request object
+        }
+        String url = rawUrl.trim();
+        if (url.startsWith("http://") || url.startsWith("https://")) {
+            String host = extractHost(url);
+            if (host.isEmpty() || !config.isHostAllowed(host)) {
+                return false;
+            }
+        } else if (url.startsWith("//") || url.startsWith("data:") || url.startsWith("blob:")
+            || url.startsWith("#") || url.startsWith("mailto:") || url.startsWith("javascript:")) {
+            return false;
+        }
+        String path = toPathPart(normalizeTemplatePlaceholders(url));
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        boolean relative = !path.startsWith("/");
+        if (relative) {
+            // ".get('Content-Type')", ".get('key')": only keep relative strings that look like paths
+            if (strictShape && !path.contains("/") && !looksLikeResourceWord(path)) {
+                return false;
+            }
+            if (path.contains(" ") || path.contains(".") && !path.contains("/")) {
+                return false;
+            }
+            path = "/" + path;
+        }
+        if (path.length() < 2 || path.length() > 160 || STATIC_NOISE.matcher(path).matches()
+            || MIME_OR_NOISE.matcher(path).matches() || path.contains("..") || path.contains("*")) {
+            return false;
+        }
+        boolean added = false;
+        List<String> bases = relative ? snapshotBases() : java.util.Collections.emptyList();
+        if (bases.isEmpty()) {
+            added = state.getActionGroups().getCatalog().addHint(method, path, "JS " + shortName);
+        } else {
+            for (String base : bases) {
+                added |= state.getActionGroups().getCatalog().addHint(method, base + path, "JS " + shortName + " (baseURL)");
+            }
+        }
+        if (added) {
+            state.addDiscoveredJsEndpoint((method.isEmpty() ? "" : method + " ") + path + "  (from " + shortName + ")");
+        }
+        return added;
+    }
+
+    private static boolean isMapLikeReceiver(String receiver) {
+        String r = receiver.toLowerCase(Locale.ROOT);
+        return r.contains("map") || r.contains("cache") || r.contains("store") || r.contains("storage")
+            || r.contains("param") || r.contains("header") || r.contains("cookie") || r.contains("form")
+            || r.contains("config") || r.contains("option") || r.contains("searchparams");
+    }
+
+    private List<String> snapshotBases() {
+        synchronized (knownBasePaths) {
+            return new ArrayList<>(knownBasePaths);
+        }
+    }
+
+    private static boolean looksLikeResourceWord(String s) {
+        // a bare resource name relative to a baseURL, e.g. axios.get("orders") / api.post("login")
+        return s.length() >= 3 && s.length() <= 40 && s.matches("[a-z][a-zA-Z0-9_-]*(?:\\?.*)?")
+            && !s.equalsIgnoreCase("length") && !s.equalsIgnoreCase("value");
+    }
+
+    private static String toPathPart(String url) {
+        if (url == null) {
+            return null;
+        }
+        String u = url.trim();
+        int scheme = u.indexOf("://");
+        if (scheme > 0 && scheme < 8) {
+            int slash = u.indexOf('/', scheme + 3);
+            u = slash >= 0 ? u.substring(slash) : "/";
+        }
+        int q = u.indexOf('?');
+        if (q >= 0) {
+            u = u.substring(0, q);
+        }
+        int h = u.indexOf('#');
+        if (h >= 0) {
+            u = u.substring(0, h);
+        }
+        return u;
+    }
+
+    private static String extractHost(String url) {
+        try {
+            URI uri = URI.create(url.replaceAll("\\$\\{[^}]*\\}", "x").replace("{", "").replace("}", ""));
+            return uri.getHost() != null ? uri.getHost() : "";
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
     private boolean recordDiscoveredPath(String path, String origin, String sourceUrl, String shortName) {
         if (path == null || path.length() < 2 || path.length() > 150) {
             return false;
@@ -248,6 +454,7 @@ public final class StaticJsScanner {
             || lower.contains("/rest/") || lower.contains("/rpc/") || lower.contains("/internal/")
             || path.matches("^/[a-zA-Z0-9_.]+\\.[A-Z][a-zA-Z0-9_]+/[A-Z][a-zA-Z0-9_]+$")) {
             state.addDiscoveredJsEndpoint(path + "  (from " + shortName + ")");
+            state.getActionGroups().getCatalog().addHint("", path, "JS " + shortName);
             return true;
         }
         if (!origin.isEmpty() && !path.contains("*") && !path.contains("..") && !lower.endsWith(".js")) {
