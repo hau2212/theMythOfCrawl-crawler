@@ -2786,6 +2786,21 @@
     } catch (e) {}
   }
 
+  // Before the agent itself navigates (next page from queue, seed, backtrack), announce the DESTINATION's
+  // "page load" context, so the document request is grouped under the page it loads, not under the last
+  // button that was clicked on the previous page.
+  async function announcePageLoad(destUrl, stateObj) {
+    try {
+      await apiCall(CONTROL + "/context", "POST", {
+        actionPath: formatActionPath(destUrl, "page load", "", stateObj || currentConfig),
+        kind: "page load",
+        uiAction: "navigate",
+        label: "",
+        pageUrl: destUrl
+      });
+    } catch (e) {}
+  }
+
   async function runCrawlPass() {
     if (runningLoop) return;
     runningLoop = true;
@@ -2806,6 +2821,7 @@
         if (state.seedUrl && isAllowedUrl(state.seedUrl, state) && state.seedUrl !== location.href) {
           reportTelemetry("NAVIGATING", 0, 0, true);
           updateBadge("Ngoài phạm vi -> chuyển tới " + state.seedUrl, "#b45309");
+          await announcePageLoad(state.seedUrl, state);
           location.replace(state.seedUrl);
           return;
         }
@@ -2816,6 +2832,7 @@
           reason: "Trang hiện tại nằm ngoài phạm vi crawl cho phép: " + location.href
         }).catch(function () { return null; });
         if (btInit && !btInit.done && btInit.targetUrl && isAllowedUrl(btInit.targetUrl, state)) {
+          await announcePageLoad(btInit.targetUrl, state);
           location.replace(btInit.targetUrl);
           return;
         }
@@ -2921,6 +2938,7 @@
             );
             var btSpa = await apiCall(CONTROL + "/backtrack", "POST", { url: disallowedSpa, defer: "1", dest: disallowedSpa });
             var retSpa = (btSpa && btSpa.targetUrl && isAllowedUrl(btSpa.targetUrl, currentConfig)) ? btSpa.targetUrl : passRouteUrl;
+            await announcePageLoad(retSpa, freshState);
             location.replace(retSpa);
             return;
           }
@@ -3273,6 +3291,7 @@
             await postExternalRedirectNote(actionPath, jumpedUrl, "Chặn nhảy ra ngoài phạm vi crawl: " + jumpedUrl, targetInfo.kindLabel, actionLabel);
             var btExt = await apiCall(CONTROL + "/backtrack", "POST", { url: jumpedUrl, defer: "1", dest: jumpedUrl });
             var retExt = (btExt && btExt.targetUrl && isAllowedUrl(btExt.targetUrl, freshState)) ? btExt.targetUrl : beforeUrl;
+            await announcePageLoad(retExt, freshState);
             location.replace(retExt);
             return;
           }
@@ -3309,6 +3328,7 @@
       if (nextResp && !nextResp.done && nextResp.nextUrl) {
         reportTelemetry("NAVIGATING", actionsDone, lastTotalTargets, true);
         updateBadge("Chuyển trang -> " + nextResp.nextUrl, "#0f766e");
+        await announcePageLoad(nextResp.nextUrl, currentConfig);
         location.href = nextResp.nextUrl;
       } else {
         reportTelemetry("IDLE", actionsDone, lastTotalTargets, true);

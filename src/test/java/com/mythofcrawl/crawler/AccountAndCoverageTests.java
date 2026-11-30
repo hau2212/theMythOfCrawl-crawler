@@ -63,6 +63,7 @@ public final class AccountAndCoverageTests {
         try {
             testFunctionScopeWithExcludedPaths();
             testAgentScopeRulesAndStaleQueueSkip();
+            testReadableReproStepsAndCleanReset();
             testCrawlAccountInjectionTaggingAndOneShot();
             testPerAccountDedupAndSessions();
             testSplitByFunctionParameter();
@@ -131,6 +132,61 @@ public final class AccountAndCoverageTests {
         } finally {
             srv.stop();
         }
+        passed++;
+    }
+
+    /** Steps must be followable by reading the screen (not the whole crawl history); reset must not leak hints. */
+    private static void testReadableReproStepsAndCleanReset() throws Exception {
+        ActionGroupStore store = new ActionGroupStore();
+        String home = "https://shop.test/";
+        String path = "/ > section \u201dchân trang\u201d > button \"Subscribe\"";
+        ActionGroup g = store.openGroup(path, "button", "Subscribe", home);
+        java.util.List<com.mythofcrawl.crawler.model.ActionStep> trail = new ArrayList<>();
+        trail.add(new com.mythofcrawl.crawler.model.ActionStep(0, home, "", List.of(), "", "", "", "button", "Banner",
+            "", "/ > button \"Banner\"", List.of()));
+        Map<String, String> field = new LinkedHashMap<>();
+        field.put("label", "Email");
+        field.put("value", "a@b.c");
+        trail.add(new com.mythofcrawl.crawler.model.ActionStep(1, home, "", List.of(), "", "", "", "button", "Subscribe",
+            "", path, List.of(field)));
+        g.setActionTrail(trail);
+        ApiCall c = store.recordCall(g, cap("POST", "/catalog/subscribe", 200, "", "{}"), "POST /catalog/subscribe",
+            "", "", "", false, false, "");
+        String steps = com.mythofcrawl.crawler.model.UiSteps.reproduce(c);
+        assertEquals("1. Mở trang https://shop.test/\n2. Nhập \"Email\" = a@b.c\n"
+            + "3. Bấm nút \"Subscribe\" (ở khu vực \"chân trang\")\n4. Kết quả: trình duyệt gọi POST /catalog/subscribe",
+            steps, "minimal readable steps (unrelated 'Banner' click dropped)");
+        assertEquals("Trang /catalog › khu vực \"Fruit Overlays\" › nút \"Check stock\"",
+            com.mythofcrawl.crawler.model.UiSteps.humanLocation(
+                "/ > catalog > section \u201dFruit Overlays\u201d > button \"Check stock\""), "readable location");
+
+        // JS scanner: fetch('/logger', POST) is an API, {to:"to"} is not a route => nothing queued as a page
+        CrawlConfig cfg = new CrawlConfig();
+        cfg.setAllowedHostsCsv("shop.test");
+        cfg.setDeepCrawlMode(true);
+        CrawlState st = new CrawlState();
+        StaticJsScanner sc = new StaticJsScanner(cfg, st, null);
+        sc.submitJsScan("https://shop.test/js/a.js",
+            "fetch('/logger',{method:'POST',body:x});var o={to:\"to\",href:\"href\"};var r={path:'/orders/list'};");
+        long deadline = System.currentTimeMillis() + 3000L;
+        while (st.getActionGroups().getCatalog().hintCount() < 1 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20L);
+        }
+        Thread.sleep(150L);
+        sc.shutdown();
+        java.util.List<String> queued = new ArrayList<>();
+        String u;
+        while ((u = st.pollNextUnvisitedUrl()) != null) {
+            queued.add(u);
+        }
+        assertTrue(queued.stream().noneMatch(q -> q.endsWith("/logger") || q.endsWith("/to") || q.endsWith("/href")),
+            "API and bare words never queued as pages: " + queued);
+        assertTrue(queued.contains("https://shop.test/orders/list"), "real router path still queued: " + queued);
+
+        // Reset: previous target's JS hints must not leak into the next report
+        assertTrue(st.getActionGroups().getCatalog().hintCount() > 0, "hints exist before reset");
+        st.getActionGroups().clear();
+        assertEquals(0, st.getActionGroups().getCatalog().hintCount(), "reset clears hints");
         passed++;
     }
 

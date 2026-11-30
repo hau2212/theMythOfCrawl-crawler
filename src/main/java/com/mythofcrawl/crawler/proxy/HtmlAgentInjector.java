@@ -363,7 +363,10 @@ public final class HtmlAgentInjector implements ProxyResponseHandler {
         int status = resp.statusCode();
         int respLen = resp.body().length();
         MimeType effectiveMime = (statedMime != null && statedMime != MimeType.NONE) ? statedMime : inferredMime;
-        String mimeLabel = effectiveMime != null ? effectiveMime.name() : "";
+        String statedMimeLabel = effectiveMime != null ? effectiveMime.name() : "";
+        // page navigation answered by a redirect (e.g. /my-account -> /login) is still a page
+        final String mimeLabel = (!"HTML".equals(statedMimeLabel) && "GET".equals(method) && status >= 300 && status < 400
+            && isTopLevelDocumentNavigation(req, pathWithQuery)) ? "HTML" : statedMimeLabel;
 
         // Bound in-memory byte copies; persist full message to Burp temp file when available
         byte[] reqPreview = copyBoundedBytes(req.toByteArray(), CapturedApiEntry.MAX_INLINE_REQUEST_BYTES);

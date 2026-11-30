@@ -207,6 +207,13 @@ public final class StaticJsScanner {
             boolean changed = false;
             int count = 0;
 
+            // 0. HTTP client call sites first: these are APIs (fetch('/logger', {method:'POST'})), never pages to visit
+            java.util.Set<String> apiCallPaths = new java.util.HashSet<>();
+            if (scanHttpCallSites(jsBody, origin, shortName, apiCallPaths)) {
+                changed = true;
+            }
+            currentApiCallPaths.set(apiCallPaths);
+
             // 1. Quoted paths & ES6 template-literal paths (`${base}/orders/${order.id}`)
             Matcher m = QUOTED_OR_TEMPLATE_PATH.matcher(jsBody);
             while (m.find() && count < MAX_FINDINGS_PER_BUNDLE) {
@@ -223,7 +230,8 @@ public final class StaticJsScanner {
             int rCount = 0;
             while (rm.find() && rCount < 400) {
                 String rp = rm.group(1);
-                if (rp == null || rp.length() < 2 || rp.length() > 120) {
+                // bare words ({to:"to"}, {href:"href"}) are property values, not routes: require a slash
+                if (rp == null || rp.length() < 2 || rp.length() > 120 || !rp.contains("/")) {
                     continue;
                 }
                 String normRp = rp.startsWith("/") ? rp : ("/" + rp);
@@ -250,10 +258,6 @@ public final class StaticJsScanner {
                 }
             }
 
-            // 3b. HTTP client call sites with explicit verbs, fetch/XHR, request config objects, base URLs
-            if (scanHttpCallSites(jsBody, origin, shortName)) {
-                changed = true;
-            }
 
             // 4. Extract GraphQL operation definitions embedded in JS bundles
             if (jsBody.contains("query ") || jsBody.contains("mutation ") || jsBody.contains("subscription ")) {
@@ -280,6 +284,23 @@ public final class StaticJsScanner {
      * but were never triggered at runtime show up as a coverage gap instead of being silently missed.
      */
     boolean scanHttpCallSites(String jsBody, String origin, String shortName) {
+        return scanHttpCallSites(jsBody, origin, shortName, null);
+    }
+
+    private final ThreadLocal<java.util.Set<String>> currentApiCallPaths =
+        ThreadLocal.withInitial(java.util.HashSet::new);
+    private final ThreadLocal<java.util.Set<String>> collectSink = new ThreadLocal<>();
+
+    boolean scanHttpCallSites(String jsBody, String origin, String shortName, java.util.Set<String> apiPathsOut) {
+        collectSink.set(apiPathsOut);
+        try {
+            return scanHttpCallSitesInner(jsBody, origin, shortName);
+        } finally {
+            collectSink.remove();
+        }
+    }
+
+    private boolean scanHttpCallSitesInner(String jsBody, String origin, String shortName) {
         boolean changed = false;
         Matcher bm = BASE_URL.matcher(jsBody);
         int bCount = 0;
@@ -376,6 +397,10 @@ public final class StaticJsScanner {
             || MIME_OR_NOISE.matcher(path).matches() || path.contains("..") || path.contains("*")) {
             return false;
         }
+        java.util.Set<String> sink = collectSink.get();
+        if (sink != null) {
+            sink.add(path);
+        }
         boolean added = false;
         List<String> bases = relative ? snapshotBases() : java.util.Collections.emptyList();
         if (bases.isEmpty()) {
@@ -456,6 +481,9 @@ public final class StaticJsScanner {
             state.addDiscoveredJsEndpoint(path + "  (from " + shortName + ")");
             state.getActionGroups().getCatalog().addHint("", path, "JS " + shortName);
             return true;
+        }
+        if (currentApiCallPaths.get().contains(path)) {
+            return false; // called with fetch/XHR/axios: an API, not a page route
         }
         if (!origin.isEmpty() && !path.contains("*") && !path.contains("..") && !lower.endsWith(".js")) {
             boolean hasParam = path.contains("{") || path.contains(":");

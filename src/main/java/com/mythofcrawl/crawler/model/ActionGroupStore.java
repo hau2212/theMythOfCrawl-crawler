@@ -618,6 +618,8 @@ public final class ActionGroupStore {
     public void clear() {
         rwl.writeLock().lock();
         try {
+            // previous target's inventory, JS hints and learned ID rules must not leak into the next report
+            catalog.resetObservations();
             byPath.clear();
             byId.clear();
             byCallUid.clear();

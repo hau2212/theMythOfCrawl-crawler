@@ -308,7 +308,7 @@ public final class ApiInventoryExporter {
             .column("Mã API", 8).column("operationId", 26).column("Tên API (VN)", 34).column("Loại", 16)
             .column("Host", 22).column("URL mẫu", 50).column("Tham số", 34).column("Content-Type", 22)
             .column("HTTP status đã thấy", 16).column("Số lần gọi", 9).column("Thật / Giữ", 14)
-            .column("Đường dẫn UI (dò lại trên giao diện)", 60).column("Các bước tái hiện", 60)
+            .column("Vị trí trên giao diện", 60).column("Các bước tái hiện (làm theo trên web)", 70)
             .column("Trang chứa", 40).column("Chạy theo sau thao tác", 24).column("NOTE", 50).column("Số nhánh UI", 9)
             .column("Số tài khoản gọi được", 10);
         for (String acc : accounts) {
@@ -376,8 +376,12 @@ public final class ApiInventoryExporter {
             row.add(statuses.isEmpty() ? (held > 0 ? "GIỮ" : "-") : joinInts(statuses));
             row.add(hits);
             row.add(XlsxWriter.cell(realHeld, held > 0 ? XlsxWriter.Style.WARN : XlsxWriter.Style.WRAP));
-            row.add(String.join("\n", limit(uiPaths, 6)));
-            row.add(formatSteps(first.getActionTrail()));
+            Set<String> human = new LinkedHashSet<>();
+            for (String p : uiPaths) {
+                human.add(com.mythofcrawl.crawler.model.UiSteps.humanLocation(p));
+            }
+            row.add(String.join("\n", limit(human, 6)));
+            row.add(com.mythofcrawl.crawler.model.UiSteps.reproduce(bestExample(a.calls)));
             row.add(firstNonEmpty(e.getSamplePageUrl(), pageOf(first.groupPath)));
             row.add(String.join(", ", causedBy));
             row.add(String.join("\n", limit(notes, 6)));
@@ -399,7 +403,8 @@ public final class ApiInventoryExporter {
         s.column("Nhóm", 7).column("Đường dẫn UI", 60).column("Loại thao tác", 14).column("Nhãn", 24)
             .column("Thứ tự", 7).column("Mã API", 8).column("Tên API", 40).column("Method", 9)
             .column("Path thực tế", 50).column("HTTP", 12).column("Chạy theo sau thao tác", 24).column("Hits", 6)
-            .column("NOTE", 44).column("Các bước tái hiện", 60).column("Tài khoản", 20);
+            .column("NOTE", 44).column("Các bước tái hiện (làm theo trên web)", 70).column("Tài khoản", 20)
+            .column("Vị trí trên giao diện", 50);
         s.wrapByDefault();
         for (ActionGroup g : groups) {
             List<ApiCall> calls = new ArrayList<>(g.getCalls());
@@ -422,8 +427,9 @@ public final class ApiInventoryExporter {
                 row.add(c.getCausedByLabel());
                 row.add(c.getHits());
                 row.add(c.notesSummary());
-                row.add(firstRow ? formatSteps(c.getActionTrail()) : "");
+                row.add(firstRow ? com.mythofcrawl.crawler.model.UiSteps.reproduce(c) : "");
                 row.add(accountOf(c));
+                row.add(firstRow ? com.mythofcrawl.crawler.model.UiSteps.humanLocation(g.actionPath) : "");
                 s.row(row);
                 firstRow = false;
             }
@@ -437,8 +443,8 @@ public final class ApiInventoryExporter {
         XlsxWriter.Sheet s = wb.addSheet("API thêm-sửa-xóa");
         s.column("Mã API", 8).column("Tên API", 40).column("Loại", 16).column("Method", 9).column("Path", 50)
             .column("Trạng thái lúc crawl", 22).column("API chạy theo sau (đẩy kèm, đúng thứ tự)", 60)
-            .column("Tham số body", 36).column("Đường dẫn UI", 60).column("Hướng dẫn đẩy Logger++", 56)
-            .column("Tài khoản", 20);
+            .column("Tham số body", 36).column("Vị trí trên giao diện", 60).column("Hướng dẫn đẩy Logger++", 56)
+            .column("Tài khoản", 20).column("Các bước tái hiện (làm theo trên web)", 70);
         s.wrapByDefault();
         for (ActionGroup g : groups) {
             for (ApiCall c : g.getCalls()) {
@@ -463,9 +469,10 @@ public final class ApiInventoryExporter {
                     XlsxWriter.cell(c.capture.statusLabel(), statusStyle(c)),
                     String.join("\n", cascade),
                     c.capture.paramSignature(),
-                    g.actionPath,
+                    com.mythofcrawl.crawler.model.UiSteps.humanLocation(g.actionPath),
                     guide,
-                    accountOf(c));
+                    accountOf(c),
+                    com.mythofcrawl.crawler.model.UiSteps.reproduce(c));
             }
         }
     }
@@ -760,6 +767,20 @@ public final class ApiInventoryExporter {
             return XlsxWriter.Style.OK;
         }
         return XlsxWriter.Style.WRAP;
+    }
+
+    /** Prefers a call triggered by a real control (not a page load) and actually sent, for the example steps. */
+    private static ApiCall bestExample(List<ApiCall> calls) {
+        ApiCall best = calls.get(0);
+        int bestScore = -1;
+        for (ApiCall c : calls) {
+            int score = (c.groupPath.endsWith("page load") ? 0 : 2) + (c.isHeld() ? 0 : 1);
+            if (score > bestScore) {
+                best = c;
+                bestScore = score;
+            }
+        }
+        return best;
     }
 
     static String formatSteps(List<ActionStep> trail) {
